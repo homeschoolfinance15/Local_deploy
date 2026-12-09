@@ -115,6 +115,10 @@ class Linux:
     def restart(self, *units: str) -> None:
         self.sys.run("systemctl", "restart", *units, timeout=180)
 
+    def stop(self, *units: str) -> None:
+        # boxd drains in-flight requests on SIGTERM (TimeoutStopSec=40 in its unit).
+        self.sys.run("systemctl", "stop", *units, timeout=180)
+
     def unit_state(self, unit: str) -> str:
         """active / inactive / failed / activating / … ("unknown" if systemd can't say)."""
         r = self.sys.run("systemctl", "is-active", unit, check=False)

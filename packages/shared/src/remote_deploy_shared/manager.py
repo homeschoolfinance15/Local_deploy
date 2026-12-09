@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from remote_deploy_shared.device import InstallResult, SupportAccess, TunnelStatus
+from remote_deploy_shared.device import InstallResult, SupportAccess, TunnelStatus, UpdateReport
 
 DEFAULT_SOCKET = "/run/box-manager.sock"
 
@@ -57,6 +57,12 @@ class ManagerStatus(BaseModel):
     components: dict[str, ComponentStatus] = Field(default_factory=dict)  # tailscale, wifi, …
     services: dict[str, str] = Field(default_factory=dict)  # unit → active / failed / …
     ssh_command: str = ""  # "ssh admin@acme-dental.local"
+    # Updates (SPEC §11): the installed release, its notes (the control panel's What's new)
+    # and the latest update attempt.
+    release: str | None = None
+    release_notes: str = ""
+    updated_at: datetime | None = None  # when the current release was installed by an update
+    update: UpdateReport | None = None
 
 
 class SetSshPassword(BaseModel):
@@ -114,4 +120,7 @@ METHODS: dict[str, tuple[type[BaseModel] | None, type[BaseModel]]] = {
     "support_access": (SupportAccessAction, Ok),
     "support_sessions": (None, SupportSessions),
     "restart": (Restart, Ok),
+    # Check in now and apply the release the CC wants, outside the update window. Applies
+    # only a signed release the CC already chose: boxctl update --now (SPEC §7.4).
+    "update_now": (None, Ok),
 }

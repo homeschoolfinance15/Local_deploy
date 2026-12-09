@@ -88,6 +88,10 @@ class DevManager:
         self.box_name = box_name
         self.support = SupportAccess.revoked
         self.tunnel = TunnelStatus.connected
+        # Release info as box-manager reports it after an update (What's new); none in dev.
+        self.release: str | None = None
+        self.release_notes = ""
+        self.updated_at: datetime | None = None
         self.sessions: list[SupportSession] = [
             SupportSession(
                 user="support-ro",
@@ -140,6 +144,9 @@ class DevManager:
             },
             services={"boxd": "active", "ollama": "active", "open-webui": "active"},
             ssh_command=f"ssh admin@{self.box_name}.local",
+            release=self.release,
+            release_notes=self.release_notes,
+            updated_at=self.updated_at,
         )
 
 

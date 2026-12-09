@@ -112,7 +112,8 @@ def fake_cc(keys: list[str], tailscale: TailscaleJoin | None = None, status: int
             return httpx.Response(status, json={"detail": {"code": "x", "message": "revoked"}})
         if request.url.path == "/device/checkin":
             body = json.loads(request.content)
-            assert set(body) == {"versions"}  # box ID + versions only (SPEC §12.2)
+            # box ID + versions + the latest update attempt only (SPEC §12.2)
+            assert set(body) == {"versions", "update"}
             return httpx.Response(200, json={"support_keys": keys})
         if request.url.path == "/device/remote-access":
             if tailscale:

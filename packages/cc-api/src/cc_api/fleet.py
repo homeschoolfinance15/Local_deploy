@@ -50,6 +50,16 @@ def alerts(box: Box, now: datetime) -> list[dict[str, str]]:
         return out
     if box.status == "failed":
         add("error", "install_failed", "Install failed.")
+    rep = box.update_report or {}
+    on_release = (box.versions or {}).get("release")
+    failed = rep.get("state") in ("failed", "rolled_back") and not rep.get("superseded")
+    if failed and on_release != rep.get("release"):  # = releases.failed_update
+        what = "rolled back" if rep["state"] == "rolled_back" else "failed"
+        add(
+            "error",
+            "update_failed",
+            f"Update to {rep.get('release')} {what}: {rep.get('message', '')}"[:300],
+        )
     if box.last_seen_at and now - box.last_seen_at > OFFLINE_ALERT_AFTER:
         add("error", "offline", f"Offline since {box.last_seen_at:%Y-%m-%d %H:%M} UTC.")
     hb = box.latest_heartbeat

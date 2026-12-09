@@ -349,14 +349,33 @@ class HeartbeatAck(BaseModel):
 # ── updates (milestone 7) ────────────────────────────────────────────────────
 
 
+class UpdateState(StrEnum):
+    downloading = "downloading"  # fetching + checking the release (nothing touched yet)
+    applying = "applying"  # services stopped, versions switched, health checks running
+    ok = "ok"
+    failed = "failed"  # didn't get as far as changing anything (download, signature, disk)
+    rolled_back = "rolled_back"  # changed, failed its health checks, put back as it was
+
+
+class UpdateReport(BaseModel):
+    """box-manager's latest update attempt, sent with every check-in."""
+
+    release: Version
+    state: UpdateState
+    message: Message = ""
+    at: datetime
+
+
 class CheckinRequest(BaseModel):
     versions: ComponentVersions  # box ID (from the token) + versions only (SPEC §12.2)
+    update: UpdateReport | None = None
 
 
 class CheckinResponse(BaseModel):
     desired_release: str | None = Field(default=None, max_length=64)  # None = stay put
     manifest_url: str | None = Field(default=None, max_length=2048)
     signature_url: str | None = Field(default=None, max_length=2048)
-    window: UpdateWindow | None = None
+    window: UpdateWindow | None = None  # None = any time
+    update_now: bool = False  # the operator pressed "Update now": ignore the window once
     # Current operator SSH keys (none for unassigned machines).
     support_keys: list[SshKey] = Field(default_factory=list, max_length=MAX_SUPPORT_KEYS)

@@ -43,6 +43,15 @@ class Settings(BaseSettings):
     tailscale_tags: list[str] = ["tag:box"]
     tailscale_api_url: str = "https://api.tailscale.com"
     tailscale_login_server: str | None = None  # set for a self-hosted control server
+    # Releases (SPEC §11): signed releases are imported from this GitHub repository's
+    # Releases ("owner/repo"; empty = only manual imports by URL), checked every
+    # release_poll_minutes. Signatures are verified with the built-in release keys plus
+    # release_public_keys (dev keys). github_token only raises the API rate limit.
+    release_repo: str = ""
+    release_public_keys: list[str] = []
+    release_poll_minutes: int = 30
+    github_api_url: str = "https://api.github.com"
+    github_token: str | None = None
 
     @property
     def is_sqlite(self) -> bool:

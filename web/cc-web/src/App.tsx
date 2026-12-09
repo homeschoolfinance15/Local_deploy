@@ -4,6 +4,7 @@ import { BoxDetail } from "./pages/BoxDetail";
 import { ClientDetail, Clients } from "./pages/Clients";
 import { Fleet } from "./pages/Fleet";
 import { ChangePassword, Login } from "./pages/Login";
+import { Releases } from "./pages/Releases";
 import { Settings } from "./pages/Settings";
 import { SetupCard } from "./pages/SetupCard";
 import { Wizard } from "./pages/Wizard";
@@ -13,6 +14,7 @@ const NAV = [
   { path: "/", label: "Fleet" },
   { path: "/new", label: "New box" },
   { path: "/clients", label: "Clients" },
+  { path: "/releases", label: "Releases" },
   { path: "/settings", label: "Settings" },
 ];
 
@@ -59,6 +61,7 @@ export function App() {
   else if ((m = match("/boxes/:id/card", path))) content = <SetupCard id={Number(m.id)} />;
   else if (path === "/clients") content = <Clients />;
   else if ((m = match("/clients/:id", path))) content = <ClientDetail key={m.id} id={Number(m.id)} />;
+  else if (path === "/releases") content = <Releases />;
   else if (path === "/settings") content = <Settings me={me} onMe={setMe} />;
   else content = <h1>Not found</h1>;
 

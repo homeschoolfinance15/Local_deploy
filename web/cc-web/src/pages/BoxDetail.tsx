@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { api, type BoxDetail as Box, type BoxEvent, type MachineType, type Metrics } from "../api";
+import {
+  api,
+  type BoxDetail as Box,
+  type BoxEvent,
+  type BoxUpdate,
+  type MachineType,
+  type Metrics,
+  type Release,
+} from "../api";
 import {
   CodeBlock,
   ErrorNote,
@@ -128,6 +136,7 @@ export function BoxDetail({ id }: { id: number }) {
       {box.claim_code && <InstallInstructions box={box} />}
       {(box.install_steps.length > 0 || box.status === "installing") && <InstallProgress box={box} />}
       {box.enrolled_at && <Health box={box} />}
+      {box.enrolled_at && box.status !== "revoked" && <Updates id={id} onChange={load} />}
 
       <div className="grid two">
         <section>
@@ -155,6 +164,94 @@ export function BoxDetail({ id }: { id: number }) {
         </ul>
       </section>
     </>
+  );
+}
+
+const REPORT_LABELS: Record<string, string> = {
+  downloading: "downloading",
+  applying: "applying",
+  ok: "updated",
+  failed: "failed (nothing changed)",
+  rolled_back: "rolled back",
+};
+
+/** Updates (SPEC §11.4): current and target release, pin, "Update now", the latest attempt. */
+function Updates({ id, onChange }: { id: number; onChange: () => void }) {
+  const [info, setInfo] = useState<BoxUpdate | null>(null);
+  const [releases, setReleases] = useState<Release[]>([]);
+  const { busy, error, run } = useAction();
+  const load = () => {
+    api.boxUpdate(id).then(setInfo, () => undefined);
+    api.releases().then((r) => setReleases(r.releases.filter((x) => !x.withdrawn)), () => undefined);
+  };
+  usePoll(load, 20000, [id]);
+  if (!info) return null;
+  const rep = info.report;
+  const pending = info.target && info.target !== info.current;
+
+  return (
+    <section>
+      <h2>Updates</h2>
+      <dl className="facts">
+        <dt>Release</dt>
+        <dd>{info.current ?? "unknown"}</dd>
+        <dt>Target</dt>
+        <dd>
+          {info.target ?? "none"}
+          {pending ? <span className="muted"> (next check-in{info.update_now ? ", now" : ", in its window"})</span> : null}
+        </dd>
+        <dt>Channel</dt>
+        <dd>
+          {info.channel} · window {info.window.start}–{info.window.end} {info.window.timezone}
+        </dd>
+        <dt>Pin</dt>
+        <dd>
+          <select
+            value={info.pin ?? ""}
+            disabled={busy}
+            onChange={async (e) => {
+              const r = await run(() => api.setPin(id, e.target.value || null));
+              if (r) (setInfo(r), onChange());
+            }}
+          >
+            <option value="">Follow the {info.channel} channel</option>
+            {releases.map((r) => (
+              <option key={r.version} value={r.version}>
+                Stay on / go to {r.version}
+              </option>
+            ))}
+          </select>
+        </dd>
+        {rep && (
+          <>
+            <dt>Last attempt</dt>
+            <dd className={info.failed ? "bad" : undefined}>
+              {rep.release}: {REPORT_LABELS[rep.state] ?? rep.state} {ago(rep.at)}
+              {rep.message && <div className="small-text muted">{rep.message}</div>}
+            </dd>
+          </>
+        )}
+      </dl>
+      {pending && !info.update_now && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async () => {
+            if (
+              confirm(
+                `Update to ${info.target} at the box's next check-in (within 15 minutes), outside its update window? Chat and the API stop for a minute or two.`,
+              )
+            ) {
+              const r = await run(() => api.updateNow(id));
+              if (r) (setInfo(r), onChange());
+            }
+          }}
+        >
+          Update now
+        </button>
+      )}
+      <ErrorNote error={error} />
+    </section>
   );
 }
 

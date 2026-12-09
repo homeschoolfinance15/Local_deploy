@@ -2,10 +2,13 @@
 and the operator keys from the CC. The system is the source of truth where it can be (the
 key files, ``tailscale status``); this keeps what the system can't tell."""
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 from box_manager import paths
 from box_manager.system import System
+from remote_deploy_shared.device import UpdateReport
 
 
 class TailscaleParams(BaseModel):
@@ -25,6 +28,15 @@ class ManagerState(BaseModel):
     last_checkin_error: str | None = None
     remote_access_error: str | None = None  # why the background retry has no key yet
     tailscale: TailscaleParams | None = None  # set at join
+    # Updates (SPEC §11.3): the latest attempt (sent with every check-in), the retry
+    # back-off for a failed release, a pending "update now", and the current release's
+    # notes for the control panel's What's new.
+    update: UpdateReport | None = None
+    update_failures: int = 0  # consecutive failures of update.release
+    update_retry_at: datetime | None = None
+    update_now: bool = False
+    release_notes: str = ""
+    updated_at: datetime | None = None
 
 
 class ManagerStateStore:

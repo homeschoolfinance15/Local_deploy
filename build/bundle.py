@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build a self-contained bundle of a Python component for THIS machine's platform.
 
-    uv run build/bundle.py boxd [--skip-ui] [--out build/out]
-    uv run build/bundle.py box-manager [--out build/out]
-    uv run build/bundle.py open-webui [--out build/out]
+    uv run build/bundle.py boxd [--skip-ui] [--version V] [--out build/out]
+    uv run build/bundle.py box-manager [--version V] [--out build/out]
+    uv run build/bundle.py open-webui [--version V] [--out build/out]
 
 Output: build/out/<component>-<version>-<os>-<arch>.tar.gz (+ .sha256), containing
 
@@ -21,6 +21,7 @@ cross-build.
 """
 
 import argparse
+import contextlib
 import email
 import filecmp
 import hashlib
@@ -66,9 +67,30 @@ def platform_key() -> str:
     return f"{os_name}-{arch}"
 
 
+# A bundle's version: our packages' pyproject version, or the release version CI passes
+# (--version, from the v* tag). Same character rule as box-manager's safe_name().
+VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
+
+
 def package_version(package: str) -> str:
     out = run("uv", "version", "--package", package, "--short")
     return out.strip()
+
+
+@contextlib.contextmanager
+def versioned(package: str, version: str | None):
+    """Build ``package`` as ``version``: sets it in pyproject.toml (lock untouched) and puts
+    the file back afterwards, so a local build doesn't leave the tree modified."""
+    if not version or version == package_version(package):
+        yield
+        return
+    pyproject = ROOT / "packages" / package / "pyproject.toml"
+    original = pyproject.read_bytes()
+    try:
+        run("uv", "version", "--frozen", "--package", package, version)
+        yield
+    finally:
+        pyproject.write_bytes(original)
 
 
 def build_ui() -> None:
@@ -108,7 +130,9 @@ def write_launcher(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def build_python_component(component: str, bundle: Path, tmp: Path, skip_ui: bool) -> None:
+def build_python_component(
+    component: str, bundle: Path, tmp: Path, skip_ui: bool, version: str
+) -> None:
     package, wheels, launchers = COMPONENTS[component]
     if component == "boxd":
         if not skip_ui:
@@ -130,7 +154,8 @@ def build_python_component(component: str, bundle: Path, tmp: Path, skip_ui: boo
     )
     dist = tmp / "dist"
     for pkg in wheels:
-        run("uv", "build", "--package", pkg, "--wheel", "--out-dir", dist)
+        with versioned(pkg, version if pkg == package else None):
+            run("uv", "build", "--package", pkg, "--wheel", "--out-dir", dist)
     pip_install(python, "--require-hashes", "-r", reqs)
     pip_install(python, "--no-deps", *sorted(dist.glob("*.whl")))
     # Code is read-only on a box (root-owned, run by "box"): compile now, not at first start.
@@ -273,12 +298,22 @@ def main() -> int:
     ap.add_argument("component", choices=[*sorted(COMPONENTS), "open-webui"])
     ap.add_argument("--skip-ui", action="store_true", help="boxd: reuse the existing box-ui build")
     ap.add_argument("--out", type=Path, default=ROOT / "build" / "out")
+    ap.add_argument(
+        "--version",
+        help="bundle version (CI: the release tag). Default: the package's pyproject "
+        "version; open-webui: build/open-webui/VERSION. Change it (e.g. 0.14.0-1) whenever "
+        "the open-webui launcher changes, or boxes keep the old bundle.",
+    )
     args = ap.parse_args()
 
-    if args.component == "open-webui":
+    if args.version:
+        version = args.version
+    elif args.component == "open-webui":
         version = (OPEN_WEBUI / "VERSION").read_text().strip()
     else:
         version = package_version(COMPONENTS[args.component][0])
+    if not VERSION_RE.match(version):
+        sys.exit(f"Not a usable version: {version!r}")
     key = platform_key()
     name = f"{args.component}-{version}-{key}"
 
@@ -291,7 +326,7 @@ def main() -> int:
         if args.component == "open-webui":
             build_open_webui(bundle, tmp)
         else:
-            build_python_component(args.component, bundle, tmp, args.skip_ui)
+            build_python_component(args.component, bundle, tmp, args.skip_ui, version)
         (bundle / "BUNDLE.json").write_text(
             json.dumps({"component": args.component, "version": version, "platform": key}, indent=2)
         )

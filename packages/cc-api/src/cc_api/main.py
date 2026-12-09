@@ -7,14 +7,16 @@ import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
-from cc_api import __version__, fleet
+from cc_api import __version__, fleet, releases
 from cc_api.db import Database, migrate
 from cc_api.deps import csrf_guard
 from cc_api.provisioning import ProvisioningError
 from cc_api.routes import auth, boxes, clients, device
+from cc_api.routes import releases as releases_routes
 from cc_api.routes import settings as settings_routes
 from cc_api.settings import Settings
 from cc_api.tailscale import RemoteAccessProvider, make_provider
@@ -23,23 +25,40 @@ from remote_deploy_shared.catalog import seed_catalog
 log = logging.getLogger("cc_api")
 
 
-def create_app(settings: Settings, remote_access: RemoteAccessProvider | None = None) -> FastAPI:
+def create_app(
+    settings: Settings,
+    remote_access: RemoteAccessProvider | None = None,
+    release_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await migrate(settings.database_url)
         app.state.db = Database(settings.database_url)
         app.state.catalog = seed_catalog()
         app.state.remote_access = remote_access or make_provider(settings)
-        retention = asyncio.create_task(
-            fleet.retention_loop(app.state.db, settings.heartbeat_retention_days)
+        # Release manifests + GitHub's API (SPEC §11): small responses only, size-capped.
+        app.state.release_http = httpx.AsyncClient(
+            transport=release_transport,
+            timeout=30,
+            follow_redirects=True,
+            headers={"User-Agent": f"remote-deploy-cc/{__version__}"},
         )
+        tasks = [
+            asyncio.create_task(
+                fleet.retention_loop(app.state.db, settings.heartbeat_retention_days)
+            ),
+            asyncio.create_task(releases.poll_loop(app.state.db, app.state.release_http, settings)),
+        ]
         try:
             yield
         finally:
-            # Await the cancelled task before disposing the DB (aiosqlite deadlocks otherwise).
-            retention.cancel()
-            with suppress(asyncio.CancelledError):
-                await retention
+            # Await the cancelled tasks before disposing the DB (aiosqlite deadlocks otherwise).
+            for t in tasks:
+                t.cancel()
+            for t in tasks:
+                with suppress(asyncio.CancelledError):
+                    await t
+            await app.state.release_http.aclose()
             await app.state.remote_access.aclose()
             await app.state.db.dispose()
 
@@ -68,6 +87,7 @@ def create_app(settings: Settings, remote_access: RemoteAccessProvider | None = 
     api.include_router(clients.router)
     api.include_router(boxes.router)
     api.include_router(settings_routes.router)
+    api.include_router(releases_routes.router)
 
     @api.get("/info")
     async def info() -> dict:

@@ -8,7 +8,7 @@ Auth: ``Authorization: Bearer <device token>`` (except enroll). Every request ca
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cc_api import fleet, provisioning
+from cc_api import fleet, provisioning, releases
 from cc_api.db import utcnow
 from cc_api.db.tables import Box, BoxConfigRow, Client
 from cc_api.deps import client_ip, db_session
@@ -212,11 +212,16 @@ async def checkin(
     box: Box = Depends(device_box),
     session: AsyncSession = Depends(db_session),
 ) -> CheckinResponse:
-    """Update check-in (box-manager, always on). Releases and rollouts arrive in
-    milestone 7; until then every box stays on its current release."""
+    """Update check-in (box-manager, always on): versions + the latest update attempt in;
+    the release the box should run (SPEC §11.4) and the operator's SSH keys out."""
     box.last_seen_at = utcnow()
     box.versions = {**box.versions, **body.versions.model_dump(exclude_none=True)}
+    if kind := releases.record_report(box, body.update):
+        rep = body.update
+        assert rep is not None
+        provisioning.add_event(session, box, kind, f"{rep.release}: {rep.message}"[:2000])
+    answer = await releases.checkin_answer(session, box)
     await session.commit()
     # Operator keys only go to machines the operator has verified and assigned (M18).
     keys = [] if box.status == "unassigned" else await provisioning.support_keys(session)
-    return CheckinResponse(support_keys=keys)
+    return answer.model_copy(update={"support_keys": keys})

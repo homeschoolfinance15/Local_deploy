@@ -8,6 +8,7 @@ dependencies = [
     "remote-deploy-shared",
     "httpx>=0.28",
     "psutil>=6.1",
+    "zstandard>=0.23",
 ]
 
 [project.scripts]

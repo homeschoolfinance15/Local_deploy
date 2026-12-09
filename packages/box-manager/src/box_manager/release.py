@@ -2,11 +2,9 @@
 
 A release is a ``manifest.json`` (``ReleaseManifest``) next to its artifacts: a local
 directory (bench USB stick, dev, tests) or an HTTPS base URL. Artifact URLs may be relative
-to the manifest. Every file is SHA-256-checked before it's unpacked.
-
-Milestone 7 adds the ed25519 signature check on the manifest (``manifest.json.sig``, public
-key built into box-manager); until then ``signature_checked`` is False and the install
-records that.
+to the manifest. Nothing is trusted until the manifest's ed25519 signature
+(``manifest.json.sig``) checks out against a trusted release key (``trusted_keys``); every
+file is then SHA-256-checked against the manifest before it's unpacked.
 """
 
 import hashlib
@@ -20,11 +18,13 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 import httpx
+import zstandard
 
 from box_manager import paths
 from box_manager.system import System
+from remote_deploy_shared import signing
 from remote_deploy_shared.hardware import HardwareProfile
-from remote_deploy_shared.release import ComponentArtifact, ReleaseManifest
+from remote_deploy_shared.release import MAX_MANIFEST_BYTES, ComponentArtifact, ReleaseManifest
 
 # Components with one build per accelerator; the rest only vary by OS + CPU.
 PER_ACCELERATOR = {"ollama"}
@@ -51,6 +51,13 @@ def platform_keys(hw: HardwareProfile, component: str) -> list[str]:
     return keys if hw.accelerator == "cpu" else [*keys, f"{base}-cpu"]
 
 
+def trusted_keys(system: System) -> list[str]:
+    """Built-in release keys + any given at install with ``--release-pubkey`` (root-owned
+    file; dev and the test container)."""
+    extra = (system.read(paths.RELEASE_KEYS) or "").split()
+    return [*signing.RELEASE_PUBLIC_KEYS, *extra]
+
+
 def this_platform() -> str:
     os_name = {"Linux": "linux", "Darwin": "darwin"}.get(platform.system(), "linux")
     arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(
@@ -60,12 +67,21 @@ def this_platform() -> str:
 
 
 class ReleaseSource:
-    def __init__(self, location: str, *, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self,
+        location: str,
+        *,
+        keys: list[str],
+        signature_url: str | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ):
         self.location = location
         self.is_url = location.startswith(("http://", "https://"))
+        self.keys = keys
+        self._signature_url = signature_url
         self._http = httpx.Client(transport=transport, timeout=60, follow_redirects=True)
         self._manifest: ReleaseManifest | None = None
-        self.signature_checked = False  # milestone 7
+        self.signature_key: str | None = None  # id of the key that signed the manifest
 
     def close(self) -> None:
         self._http.close()
@@ -81,13 +97,24 @@ class ReleaseSource:
         p = Path(self.location)
         return str(p if p.suffix == ".json" else p / "manifest.json")
 
+    @property
+    def signature_url(self) -> str:
+        return self._signature_url or self.manifest_url + signing.SIGNATURE_SUFFIX
+
     def manifest(self) -> ReleaseManifest:
+        """The manifest, once its signature checks out (before it is even parsed)."""
         if self._manifest is None:
-            raw = self._read(self.manifest_url)
+            raw = self._read(self.manifest_url, MAX_MANIFEST_BYTES)
+            sig = self._read(self.signature_url, signing.MAX_SIGNATURE_FILE)
+            try:
+                key = signing.verify(raw, sig, self.keys)
+            except signing.SignatureError as e:
+                raise ReleaseError(f"Release signature check failed: {e}") from e
             try:
                 self._manifest = ReleaseManifest.model_validate(json.loads(raw))
             except ValueError as e:
                 raise ReleaseError(f"Release manifest is not valid: {e}") from e
+            self.signature_key = key
         return self._manifest
 
     def artifact(self, component: str, hw: HardwareProfile) -> ComponentArtifact | None:
@@ -113,6 +140,8 @@ class ReleaseSource:
                 with tmp.open("wb") as f:
                     for chunk in r.iter_bytes(1 << 20):
                         f.write(chunk)
+                        if art.size is not None and f.tell() > art.size:
+                            break  # longer than the manifest says: the checksum fails below
         else:
             try:
                 shutil.copyfile(url, tmp)
@@ -132,19 +161,29 @@ class ReleaseSource:
             return urljoin(self.manifest_url, url)
         return str(Path(self.manifest_url).parent / url)
 
-    def _read(self, url: str) -> bytes:
+    def _read(self, url: str, limit: int) -> bytes:
+        what = "signature" if url.endswith(signing.SIGNATURE_SUFFIX) else "manifest"
         if self.is_url:
             try:
-                r = self._http.get(url)
+                with self._http.stream("GET", url) as r:
+                    if r.status_code != 200:
+                        raise ReleaseError(f"Release {what}: HTTP {r.status_code} from {url}")
+                    data = b""
+                    for chunk in r.iter_bytes():
+                        data += chunk
+                        if len(data) > limit:
+                            raise ReleaseError(f"Release {what} is too large: {url}")
+                    return data
             except httpx.HTTPError as e:
                 raise ReleaseError(f"Can't reach the release server: {e}") from e
-            if r.status_code != 200:
-                raise ReleaseError(f"Release manifest: HTTP {r.status_code} from {url}")
-            return r.content
         try:
-            return Path(url).read_bytes()
+            with open(url, "rb") as f:
+                data = f.read(limit + 1)
         except OSError as e:
-            raise ReleaseError(f"Can't read the release manifest {url}: {e.strerror}") from e
+            raise ReleaseError(f"Can't read the release {what} {url}: {e.strerror}") from e
+        if len(data) > limit:
+            raise ReleaseError(f"Release {what} is too large: {url}")
+        return data
 
 
 def _sha256(path: Path) -> str:
@@ -158,28 +197,79 @@ def _sha256(path: Path) -> str:
 def install_component(system: System, component: str, archive: Path, version: str) -> bool:
     """Unpack into ``<component>/versions/<version>/`` and point ``current`` at it.
     Returns False if that version was already current."""
+    if installed_version(system, component) == version and unpacked(system, component, version):
+        return False
+    unpack_component(system, component, archive, version)
+    switch(system, component, version)
+    return True
+
+
+def unpacked(system: System, component: str, version: str) -> bool:
+    return system.path(paths.versions_dir(component) / safe_name(version, "version")).is_dir()
+
+
+def unpack_component(system: System, component: str, archive: Path, version: str) -> None:
+    """Unpack into ``<component>/versions/<version>/`` (if not there yet); ``current`` is
+    left alone, so the running version is untouched until ``switch``."""
     safe_name(version, f"{component} version")
     versions = paths.versions_dir(component)
     target = versions / version
-    link = paths.current(component)
-    rel = f"versions/{version}"  # relative: works under any root
-    if system.path(target).is_dir() and _link_target(system, link) == rel:
-        return False
     if not system.path(target).is_dir():
         system.mkdir(versions)
         with tempfile.TemporaryDirectory(dir=system.path(versions), prefix=".unpack-") as tmp:
             out = Path(tmp) / "x"
             out.mkdir()
-            with tarfile.open(archive) as tar:
-                tar.extractall(out, filter="data")
+            _extract(archive, out)
             entries = list(out.iterdir())
             # Bundles have one top-level folder (boxd-0.1.0-linux-arm64/); Ollama's official
             # tarball has bin/ + lib/ at the top. Strip a single wrapper folder.
             src = entries[0] if len(entries) == 1 and entries[0].is_dir() else out
             src.rename(system.path(target))
         system.path(target).chmod(0o755)
-    system.symlink(link, rel)
-    return True
+
+
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+def _extract(archive: Path, out: Path) -> None:
+    """Unpack a .tar.gz / .tgz, or a .tar.zst (Ollama's official builds since 0.13; the
+    bundled Python 3.12's tarfile can't read zstd, so it's streamed through zstandard)."""
+    with archive.open("rb") as f:
+        zstd = f.read(4) == ZSTD_MAGIC
+        f.seek(0)
+        if not zstd:
+            with tarfile.open(fileobj=f) as tar:
+                tar.extractall(out, filter="data")
+            return
+        with (
+            zstandard.ZstdDecompressor().stream_reader(f) as stream,
+            tarfile.open(fileobj=stream, mode="r|") as tar,
+        ):
+            tar.extractall(out, filter="data")
+
+
+def switch(system: System, component: str, version: str) -> None:
+    """Point ``<component>/current`` at an unpacked version (atomic)."""
+    safe_name(version, f"{component} version")
+    system.symlink(paths.current(component), f"versions/{version}")  # relative: any root
+
+
+def prune(system: System, component: str, keep: set[str]) -> list[str]:
+    """Remove unpacked versions not in ``keep`` (the current one is always kept)."""
+    keep = {*keep, installed_version(system, component) or ""}
+    versions = system.path(paths.versions_dir(component))
+    removed = []
+    if versions.is_dir():
+        for d in versions.iterdir():
+            if (
+                d.is_dir()
+                and not d.is_symlink()
+                and not d.name.startswith(".")
+                and d.name not in keep
+            ):
+                shutil.rmtree(d)
+                removed.append(d.name)
+    return removed
 
 
 def _link_target(system: System, link) -> str | None:

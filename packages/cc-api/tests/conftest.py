@@ -83,11 +83,19 @@ def reset_rate_limiters() -> None:
 
 
 @pytest.fixture
-async def cc(cc_settings) -> CC:
+def cc_release_transport() -> httpx.AsyncBaseTransport | None:
+    """Where the CC fetches releases from (GitHub, manifest URLs); tests override it."""
+    return None
+
+
+@pytest.fixture
+async def cc(cc_settings, cc_release_transport) -> CC:
     if cc_settings.database_url.startswith("postgresql"):
         await _reset_postgres(cc_settings.database_url)
     reset_rate_limiters()
-    app = create_app(cc_settings, remote_access=NotConfigured())
+    app = create_app(
+        cc_settings, remote_access=NotConfigured(), release_transport=cc_release_transport
+    )
     async with app.router.lifespan_context(app):
         async with app.state.db.session() as s:
             await create_operator(s, OP_EMAIL, OP_PASSWORD, "Op", must_change=False)

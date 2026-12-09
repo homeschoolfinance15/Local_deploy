@@ -44,7 +44,7 @@ known-first-party = ["box_manager", "boxd", "cc_api", "remote_deploy_shared"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["packages"]
+testpaths = ["packages", "build/tests"]
 addopts = "--import-mode=importlib"
-# Test helper modules (cc_testing, bm_testing) importable from any test.
-pythonpath = ["packages/cc-api/tests", "packages/box-manager/tests"]
+# Test helper modules (cc_testing, bm_testing, build_testing) importable from any test.
+pythonpath = ["packages/cc-api/tests", "packages/box-manager/tests", "build/tests"]

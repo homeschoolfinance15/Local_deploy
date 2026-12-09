@@ -15,7 +15,7 @@ What and why: [docs/SPEC.md](docs/SPEC.md). How the code is structured: [docs/AR
 | 4. Traces: recorder, session grouping, Training data page, feedback, export | done |
 | 5. Command Center + provisioning backend: operators (TOTP), clients, boxes, New box wizard, claim codes + USB enrollment key, enrollment, config sync, heartbeats, Fleet view, Tailscale key minting (seam), deploy files | done |
 | 6. box-manager (Linux): `get.sh` + resumable install chain, release manifest, systemd units, admin socket, Access (support SSH grant/revoke, sessions log, client SSH password), Tailscale join, Wi-Fi, always-on, firewall, console status screen, `boxctl` | done |
-| 7. Updates: signed releases, canary, rollback | next |
+| 7. Updates: signed releases from CI (GitHub Releases), CC imports + stages (lab → beta → stable), pins, Update now; box-manager verify/download/backup/switch/health/rollback, self-update; get.sh signature check; What's new | done |
 | 8. Assistants + employee lockdown: groups (Power users), assistants as `boxd` models with access checks, Open WebUI sync (hidden admin, strict defaults, groups header), My assistants home, forms | done |
 
 ## Layout
@@ -29,7 +29,8 @@ web/box-ui           control panel (React + Vite); builds into boxd's static/ fo
 web/cc-web           Command Center UI (React + Vite); builds into cc-api's static/ folder
 deploy/              Command Center hosting: Dockerfile, compose (Postgres, Caddy, daily backups)
 build/bundle.py      self-contained per-platform bundles (boxd, box-manager, open-webui)
-build/release.py     assembles a release channel (manifest.json + artifacts) from build/out
+build/release.py     assembles a signed release (manifest.json + bundles; Ollama/Tailscale
+                     pinned in build/upstream.toml); build/sign.py = release keys
 installer/get.sh     the curl | sh bootstrap; installer/test/ = throwaway Ubuntu container
 build/open-webui/    pinned Open WebUI version, upstream lock, reviewed license files
 dev/                 dev-mode box + CC configs (data goes in dev/<name>/, gitignored), dev runners
@@ -122,14 +123,16 @@ Never run the installer on your own machine (SPEC §16): it creates users, rewri
 ufw and hostname. Test it in the Ubuntu 24.04 + systemd container:
 
 ```sh
-uv run build/bundle.py boxd && uv run build/bundle.py box-manager && uv run build/bundle.py open-webui
-uv run build/release.py 0.1.0 --ollama ollama-linux-arm64.tgz:0.13.0 --tailscale tailscale_1.90.0_arm64.tgz:1.90.0
+uv run build/sign.py keygen --out ~/dev-release.key      # once; prints the public key
+for c in boxd box-manager open-webui; do uv run build/bundle.py $c --version 0.1.0; done
+uv run build/release.py 0.1.0 --out build/out/releases/stable --sign --key-file ~/dev-release.key \
+  --ollama ollama-linux-arm64.tgz:0.13.0 --tailscale tailscale_1.90.0_arm64.tgz:1.90.0
 cp installer/get.sh build/out/ && (cd build/out && python3 -m http.server 8090) &
 podman build -t rd-ubuntu-box installer/test
 podman run -d --name rd-box --systemd=always --device /dev/net/tun --cap-add NET_ADMIN \
   --network pasta:-T,9000,-T,8090 -p 127.0.0.1:8088:80 -p 127.0.0.1:2222:22 rd-ubuntu-box
 podman exec rd-box bash -c "curl -fsSL http://127.0.0.1:8090/get.sh | \
-  BOX_GET_URL=http://127.0.0.1:8090 BOX_CC_URL=http://127.0.0.1:9000 sh -s -- CODE"
+  BOX_GET_URL=http://127.0.0.1:8090 BOX_CC_URL=http://127.0.0.1:9000 BOX_RELEASE_PUBKEY=<pub> sh -s -- CODE"
 ```
 
 Set `get_url = "http://127.0.0.1:8090/get.sh"` in the CC config so the wizard shows the
@@ -137,3 +140,27 @@ right command. The CC page follows each step live; afterwards the control panel 
 http://127.0.0.1:8088 and `ssh -p 2222 support-ro@127.0.0.1 boxctl status` works with the
 operator key from **Settings → Support SSH keys** (if the order granted support access).
 On the box: `boxctl status|health|logs|gpu|disk|models|restart`, `box-manager install --resume`.
+
+**Updates in the container:** build the next release the same way (`--version 0.1.1`,
+`build/release.py 0.1.1 --out build/out/releases/0.1.1 …`), put
+`release_public_keys = ["<pub>"]` in the CC config, import
+`http://127.0.0.1:8090/releases/0.1.1/manifest.json` on the CC's **Releases** page, roll it out
+to the box's channel, then **Update now** on the box's page (or `sudo boxctl update --now` on
+the box; `boxctl update` shows the attempt).
+
+### Publishing a release
+
+Once: make the signing key on your own machine (it never goes into the repo), store it as the
+CI secret, and build its public key into box-manager and get.sh:
+
+```sh
+uv run build/sign.py keygen --out ~/release-signing.key    # prints the public key
+gh secret set RELEASE_SIGNING_KEY < ~/release-signing.key
+# add the printed public key to RELEASE_PUBLIC_KEYS (packages/shared/src/remote_deploy_shared/
+# signing.py) and to RELEASE_KEYS in installer/get.sh, then commit that
+```
+
+Then each release: `git tag v0.2.0 && git push origin v0.2.0` (optional notes in
+`docs/releases/0.2.0.md`). `.github/workflows/release.yml` builds, signs and publishes the
+GitHub Release; the Command Center imports it within 30 minutes (`CC_RELEASE_REPO`), and you
+roll it out from its **Releases** page.

@@ -3,7 +3,8 @@ client's IT person (SPEC §7.4). Every command takes ``--json``.
 
     boxctl status | health | logs SERVICE [-n N] | gpu | disk | models
     boxctl restart SERVICE        (root: support account via sudo)
-    boxctl update [--now]         (milestone 7)
+    boxctl update [--now]         the latest update attempt; --now (root): check in and apply
+                                  the release the CC wants, outside the update window
 
 ``support-ro`` logs in with a forced command (``boxctl --ssh-restricted``) that allows the
 read-only commands only: ``ssh support-ro@box boxctl status --json``.
@@ -14,6 +15,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import sys
 from typing import Any
 
@@ -45,8 +47,27 @@ def _status(system: System) -> dict[str, Any]:
         "components": data.get("components", {}),
         "services": services,
         "versions": versions,
+        "release": data.get("release"),
+        "update": data.get("update"),
         "status_updated": "from box-manager" if raw else "box-manager has not reported yet",
     }
+
+
+def _update_now(system: System) -> dict[str, Any]:
+    """Ask the daemon over its socket (root may connect to the box-owned 0600 socket)."""
+    req = {"jsonrpc": "2.0", "id": 1, "method": "update_now"}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(10)
+        try:
+            s.connect(str(system.path(paths.SOCKET)))
+        except OSError as e:
+            return {"ok": False, "detail": f"box-manager isn't running ({e.strerror})"}
+        s.sendall(json.dumps(req).encode() + b"\n")
+        with s.makefile("rb") as f:
+            resp = json.loads(f.readline() or b"{}")
+    if "error" in resp:
+        return {"ok": False, "detail": resp["error"].get("message", "")}
+    return {"ok": True, "detail": resp.get("result", {}).get("message", "")}
 
 
 def _health(system: System) -> dict[str, Any]:
@@ -148,8 +169,8 @@ def build_parser() -> argparse.ArgumentParser:
     logs.add_argument("--since", help='journalctl --since, e.g. "1 hour ago"')
     r = sub.add_parser("restart", parents=[common], help="restart a service (root)")
     r.add_argument("service", choices=sorted(SERVICES - {"box-manager"}))
-    u = sub.add_parser("update", parents=[common], help="apply the pending update (M7)")
-    u.add_argument("--now", action="store_true")
+    u = sub.add_parser("update", parents=[common], help="update status; --now applies (root)")
+    u.add_argument("--now", action="store_true", help="check in now, ignore the update window")
     return p
 
 
@@ -187,7 +208,17 @@ def run(args: argparse.Namespace, system: System) -> int:
                    as_json)  # fmt: skip
             return 0 if r.ok else 1
         case "update":
-            _print({"update": "Updates arrive with milestone 7; nothing to apply."}, as_json)
+            if not args.now:
+                st = _status(system)
+                _print({"release": st["release"], "update": st["update"] or "none yet"},
+                       as_json)  # fmt: skip
+                return 0
+            if os.geteuid() != 0:
+                print("update --now needs root: sudo boxctl update --now", file=sys.stderr)
+                return 1
+            result = _update_now(system)
+            _print(result, as_json)
+            return 0 if result["ok"] else 1
         case _:
             build_parser().print_help()
     return 0

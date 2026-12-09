@@ -2,8 +2,9 @@
 
 - Admin socket (``remote_deploy_shared.manager``): the allow-listed actions boxd may ask
   for. Owned by the ``box`` user, mode 0600. No "run command".
-- Update check-in every 15 minutes (always on; box ID + versions only). Milestone 7 acts on
-  the desired release; today it refreshes the operator's SSH keys.
+- Update check-in every 15 minutes (always on; box ID + versions + the latest update
+  attempt): refreshes the operator's SSH keys and applies the release the CC wants, inside
+  the update window (``updater.py``, SPEC §11.3).
 - Remote-access retry: while Tailscale isn't set up, ask the CC for a key at each check-in.
 - Health: restart failed services; refresh the console status screen (SPEC §7.5).
 
@@ -24,24 +25,28 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from box_manager import __version__, paths
+from box_manager import __version__, paths, units
 from box_manager.access import Access
 from box_manager.install.state import InstallState, StateStore, StepRecord
 from box_manager.manager_state import ManagerState, ManagerStateStore
 from box_manager.platform.linux import Linux
-from box_manager.release import installed_version
+from box_manager.release import installed_version, trusted_keys
 from box_manager.system import CommandError, System
 from box_manager.tailscale import Tailscale
+from box_manager.updater import UpdateFailed, Updater, in_window, retry_delay, running_version
 from remote_deploy_shared.client import DeviceAPIError, DeviceClient, DeviceRevoked
 from remote_deploy_shared.detect import lan_ip
 from remote_deploy_shared.device import (
     CheckinRequest,
+    CheckinResponse,
     ComponentVersions,
     InstallProgress,
     InstallResult,
     StepStatus,
     SupportAccess,
     TunnelStatus,
+    UpdateReport,
+    UpdateState,
 )
 from remote_deploy_shared.manager import (
     ACTION_FAILED,
@@ -61,12 +66,14 @@ from remote_deploy_shared.manager import (
     SupportSessions,
     TunnelAction,
 )
+from remote_deploy_shared.release import is_release_version, newer
 
 log = logging.getLogger("box_manager")
 
 CHECKIN_INTERVAL = 15 * 60
 REVOKED_INTERVAL = 30 * 60
 HEALTH_INTERVAL = 60
+SOON = 5.0  # check in again right after an update attempt, to report it
 SERVICES = ("ollama.service", "boxd.service", "open-webui.service")
 
 
@@ -77,6 +84,8 @@ class Manager:
         *,
         cc_transport: httpx.AsyncBaseTransport | None = None,
         sleep: Callable[[float], Any] = asyncio.sleep,
+        updater: Updater | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
         self.sys = system
         self.linux = Linux(system)
@@ -86,8 +95,13 @@ class Manager:
         self.mstore = ManagerStateStore(system)
         self.cc_transport = cc_transport
         self.sleep = sleep
+        self.now = now
+        self.updater = updater or Updater(system, self.linux, keys=trusted_keys(system))
         self._lock = asyncio.Lock()  # one root action at a time
         self._issue = ""
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._wake = asyncio.Event()  # check in now (update_now)
+        self.stopping = asyncio.Event()  # exit so systemd starts the new version
 
     # ── state helpers ────────────────────────────────────────────────────────
 
@@ -143,6 +157,10 @@ class Manager:
             components=components,
             services={u.removesuffix(".service"): self.linux.unit_state(u) for u in SERVICES},
             ssh_command=f"ssh {paths.ADMIN_USER}@{box_name}.local" if box_name else "",
+            release=st.release_version if st else None,
+            release_notes=m.release_notes,
+            updated_at=m.updated_at,
+            update=m.update,
         )
 
     def set_ssh_password(self, p: SetSshPassword) -> Ok:
@@ -184,6 +202,15 @@ class Manager:
     def restart(self, p: Restart) -> Ok:
         self.linux.restart(f"{p.service}.service")
         return Ok(message=f"{p.service} restarted.")
+
+    def update_now(self) -> Ok:
+        m = self.mstore.load()
+        m.update_now = True
+        self.mstore.save(m)
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._wake.set)
+        return Ok(message="Checking in now; the release the Command Center wants (if newer) "
+                          "is applied outside the update window.")  # fmt: skip
 
     # ── socket ───────────────────────────────────────────────────────────────
 
@@ -261,9 +288,11 @@ class Manager:
         keys: list[str] | None = None
         error: str | None = None
         interval = CHECKIN_INTERVAL
+        resp: CheckinResponse | None = None
+        report = self.mstore.load().update
         try:
             async with cc:
-                resp = await cc.checkin(CheckinRequest(versions=self.versions(st)))
+                resp = await cc.checkin(CheckinRequest(versions=self.versions(st), update=report))
                 keys = resp.support_keys
                 await self._retry_remote_access(cc)
         except DeviceRevoked as e:
@@ -280,7 +309,146 @@ class Manager:
                         await asyncio.to_thread(self._refresh_keys, m)
             m.last_checkin_error = error
             self.mstore.save(m)
+        if resp is not None and await self._maybe_update(resp, st):
+            return SOON
         return interval
+
+    # ── updates (SPEC §11.3) ─────────────────────────────────────────────────
+
+    async def _maybe_update(self, resp: CheckinResponse, st: InstallState) -> bool:
+        """Apply the CC's desired release if it's newer, inside the window (or "update
+        now"), and not a release that just failed (back-off). True if an attempt ran."""
+        desired, current = resp.desired_release, st.release_version
+        m = self.mstore.load()
+        local_now = m.update_now  # boxctl update --now: also skips the failure back-off
+        if not desired or desired == current or not resp.manifest_url:
+            if local_now:
+                await self._save_manager(update_now=False)
+            return False
+        if not is_release_version(desired) or not newer(desired, current):
+            log.warning("not updating to %s: older than %s (no downgrades)", desired, current)
+            return False
+        now = self.now()
+        failed_before = (
+            m.update is not None
+            and m.update.release == desired
+            and m.update.state in (UpdateState.failed, UpdateState.rolled_back)
+        )
+        if failed_before and not local_now and m.update_retry_at and now < m.update_retry_at:
+            return False
+        if not (local_now or resp.update_now) and not in_window(resp.window, now):
+            return False
+        await self.apply_update(desired, resp.manifest_url, resp.signature_url, st)
+        return True
+
+    async def _save_manager(self, **fields: Any) -> None:
+        async with self._lock:
+            m = self.mstore.load()
+            for k, v in fields.items():
+                setattr(m, k, v)
+            self.mstore.save(m)
+
+    def _report(self, release: str, state: UpdateState, message: str = "") -> UpdateReport:
+        return UpdateReport(release=release, state=state, message=message[:500], at=self.now())
+
+    async def apply_update(
+        self, release: str, manifest_url: str, signature_url: str | None, st: InstallState
+    ) -> UpdateState:
+        """Download + verify (no lock), then switch with health checks and rollback (under
+        the action lock). Ends with an exit for a box-manager self-update."""
+        from_release = st.release_version
+        async with self._lock:
+            m = self.mstore.load()
+            if m.update is None or m.update.release != release:
+                m.update_failures, m.update_retry_at = 0, None  # a new target: fresh back-off
+            m.update = self._report(release, UpdateState.downloading)
+            m.update_now = False
+            self.mstore.save(m)
+        log.info("updating %s → %s", from_release, release)
+        assert st.hardware is not None
+        try:
+            plan = await asyncio.to_thread(
+                self.updater.prepare, release, manifest_url, signature_url, st.hardware
+            )
+        except (UpdateFailed, OSError) as e:
+            return await self._update_failed(release, UpdateState.failed, str(e))
+        async with self._lock:
+            m = self.mstore.load()
+            m.update = self._report(release, UpdateState.applying, plan.summary())
+            self.mstore.save(m)
+            try:
+                summary = await asyncio.to_thread(self.updater.apply, plan, from_release)
+            except UpdateFailed as e:
+                state = UpdateState.rolled_back if e.rolled_back else UpdateState.failed
+                return await self._update_failed(release, state, str(e), locked=True)
+            fresh = self.install_state() or st
+            fresh.release_version = plan.release
+            fresh.versions = self.versions(fresh)
+            self.install_store.save(fresh)
+            m = self.mstore.load()
+            m.release_notes = plan.notes
+            m.updated_at = self.now()
+            self.sys.remove(paths.DOWNLOADS / release)
+            if self.updater.self_update(plan, from_release):
+                new = plan.changes["box-manager"][1]
+                msg = f"{summary}; restarting into box-manager {new}"
+                m.update = self._report(release, UpdateState.applying, msg)
+                self.mstore.save(m)
+                self.stopping.set()  # systemd starts the new version (Restart=always)
+                return UpdateState.applying
+            m.update = self._report(release, UpdateState.ok, summary)
+            m.update_failures, m.update_retry_at = 0, None
+            self.mstore.save(m)
+        log.info("updated to %s: %s", release, summary)
+        return UpdateState.ok
+
+    async def _update_failed(
+        self, release: str, state: UpdateState, message: str, locked: bool = False
+    ) -> UpdateState:
+        log.error("update to %s %s: %s", release, state.value, message)
+
+        def record() -> None:
+            m = self.mstore.load()
+            m.update_failures += 1
+            m.update_retry_at = self.now() + retry_delay(m.update_failures)
+            m.update = self._report(release, state, message)
+            self.mstore.save(m)
+
+        if locked:
+            record()
+        else:
+            async with self._lock:
+                record()
+        return state
+
+    def startup(self) -> None:
+        """At daemon start on an installed box: bring the units up to this version's
+        (a self-update can change them) and settle a pending self-update."""
+        if not self.installed():
+            return
+        self.linux.install_units(units.all_units())
+        pending = self.updater.pending_self_update()
+        if pending is None:
+            return
+        running = running_version() or __version__
+        m = self.mstore.load()
+        release = str(pending.get("release") or "")[:40] or "?"
+        if running == pending.get("to"):
+            m.update = self._report(release, UpdateState.ok, f"box-manager {running} running")
+            m.update_failures, m.update_retry_at = 0, None
+            log.info("self-update to box-manager %s confirmed", running)
+        else:
+            msg = f"box-manager {pending.get('to')} didn't start; back on {running}"
+            m.update = self._report(release, UpdateState.rolled_back, msg)
+            m.update_failures += 1
+            m.update_retry_at = self.now() + retry_delay(m.update_failures)
+            st = self.install_state()
+            if st is not None and isinstance(pending.get("from_release"), str):
+                st.release_version = pending["from_release"]
+                self.install_store.save(st)
+            log.error(msg)
+        self.mstore.save(m)
+        self.updater.clear_self_update()
 
     def _refresh_keys(self, m: ManagerState) -> None:
         if m.support_keys:
@@ -429,7 +597,7 @@ class Manager:
             return None
         return str(row[0])[:80] if row and row[0] else None
 
-    async def _loop(self, fn: Callable[[], Any], interval: float) -> None:
+    async def _every(self, fn: Callable[[], Any], interval: float) -> None:
         while True:
             try:
                 result = fn()
@@ -441,18 +609,37 @@ class Manager:
                 wait = interval
             await self.sleep(wait)
 
+    async def _checkin_loop(self) -> None:
+        """Like ``_every`` but ``update_now`` wakes it early."""
+        while True:
+            try:
+                wait = await self.checkin_once()
+            except Exception:
+                log.exception("check-in failed")
+                wait = CHECKIN_INTERVAL
+            self._wake.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), wait)
+
     async def run(self) -> None:
+        """Until ``stopping`` (a self-update: systemd restarts into the new version)."""
+        self._loop = asyncio.get_running_loop()
+        try:
+            await asyncio.to_thread(self.startup)
+        except (CommandError, OSError):
+            log.exception("startup (units, self-update check) failed")
         server = await self.start_socket()
-        log.info("box-manager %s listening on %s", __version__, paths.SOCKET)
+        log.info("box-manager %s listening on %s", running_version() or __version__, paths.SOCKET)
         tasks = [
-            asyncio.create_task(self._loop(self.checkin_once, CHECKIN_INTERVAL)),
+            asyncio.create_task(self._checkin_loop()),
             asyncio.create_task(
-                self._loop(lambda: asyncio.to_thread(self.health_once), HEALTH_INTERVAL)
+                self._every(lambda: asyncio.to_thread(self.health_once), HEALTH_INTERVAL)
             ),
         ]
         try:
             async with server:
-                await server.serve_forever()
+                await self.stopping.wait()
+                log.info("exiting so systemd starts the new box-manager")
         finally:
             for t in tasks:
                 t.cancel()

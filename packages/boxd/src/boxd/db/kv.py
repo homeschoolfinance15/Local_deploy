@@ -14,6 +14,8 @@ DEFAULTS: dict[str, Any] = {
     "trace_recording_default": True,
     # Open WebUI's session-signing key. Kept here so it survives a lost env file.
     "open_webui_secret_key": None,
+    # What's new: {user id: the release whose notes that admin dismissed}.
+    "whats_new_seen": {},
 }
 
 

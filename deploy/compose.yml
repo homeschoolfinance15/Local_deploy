@@ -38,6 +38,9 @@ services:
       CC_TAILSCALE_TAILNET: ${TAILSCALE_TAILNET:--}
       CC_TAILSCALE_OAUTH_CLIENT_ID: ${TAILSCALE_OAUTH_CLIENT_ID:-}
       CC_TAILSCALE_OAUTH_CLIENT_SECRET: ${TAILSCALE_OAUTH_CLIENT_SECRET:-}
+      # Releases (SPEC §11.2): imported from this repo's GitHub Releases.
+      CC_RELEASE_REPO: ${CC_RELEASE_REPO:-}
+      CC_GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     expose:
       - "9000"
 
@@ -51,8 +54,10 @@ services:
     environment:
       CC_DOMAIN: ${CC_DOMAIN}
       GET_DOMAIN: ${GET_DOMAIN}
+      CC_RELEASE_REPO: ${CC_RELEASE_REPO:?set CC_RELEASE_REPO}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../installer/get.sh:/srv/get/get.sh:ro
       - caddy_data:/data
       - caddy_config:/config
 

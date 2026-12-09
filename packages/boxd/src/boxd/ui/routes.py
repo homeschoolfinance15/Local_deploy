@@ -17,6 +17,7 @@ from boxd.ui import (
     models_routes,
     settings_routes,
     traces_routes,
+    whats_new_routes,
 )
 from boxd.ui.deps import csrf_guard
 
@@ -49,6 +50,7 @@ api.include_router(traces_routes.router)
 api.include_router(groups_routes.router)
 api.include_router(assistants_routes.admin)
 api.include_router(assistants_routes.users)
+api.include_router(whats_new_routes.router)
 
 
 health = APIRouter()

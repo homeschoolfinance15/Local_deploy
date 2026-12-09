@@ -1,6 +1,6 @@
 """``box-manager`` command line.
 
-    box-manager install --claim CODE [--cc URL] [--release DIR_OR_URL]
+    box-manager install --claim CODE [--cc URL] [--release DIR_OR_URL] [--release-pubkey KEY]
     box-manager install --enrollment-key KEY …   generic USB: joins as an unassigned machine
     box-manager install --local CONFIG.json …    no Command Center (BoxConfig as JSON)
     box-manager install --resume                 continue an interrupted install
@@ -18,10 +18,11 @@ import os
 import sys
 from pathlib import Path
 
-from box_manager import __version__
+from box_manager import __version__, paths
 from box_manager.install.runner import Installer
 from box_manager.install.state import InstallState, StateStore
 from box_manager.system import System
+from remote_deploy_shared import signing
 from remote_deploy_shared.device import BoxConfig, InstallResult
 
 # Until the domain is decided (SPEC §18), get.sh passes these explicitly.
@@ -80,6 +81,8 @@ def install(args: argparse.Namespace, system: System) -> int:
             print(f"Already installed as {e}. To retry steps that failed: "
                   "box-manager install --resume")  # fmt: skip
             return 0
+    if args.release_pubkey:
+        trust_release_keys(system, args.release_pubkey)
     print(f"Remote Deploy box-manager {__version__}: installing")
     result = asyncio.run(Installer(system, state).run())
     if result == InstallResult.ready:
@@ -96,6 +99,20 @@ def install(args: argparse.Namespace, system: System) -> int:
         print("  Fix the problem, then run: box-manager install --resume", file=sys.stderr)
         return 1
     return 0
+
+
+def trust_release_keys(system: System, keys: list[str]) -> None:
+    """Extra release public keys for this box (dev, the test container). Kept with the
+    install, root-owned; updates are then verified with them too."""
+    try:
+        keys = [signing.check_public_key(k) for k in keys]
+    except signing.SignatureError as e:
+        sys.exit(f"--release-pubkey: {e}")
+    old = (system.read(paths.RELEASE_KEYS) or "").split()
+    system.mkdir(paths.KEYS_DIR, 0o755)
+    system.write(paths.RELEASE_KEYS, "".join(f"{k}\n" for k in dict.fromkeys(old + keys)))
+    for k in keys:
+        print(f"Trusting release key {signing.key_id(k)} (given with --release-pubkey)")
 
 
 def status(args: argparse.Namespace, system: System) -> int:
@@ -125,6 +142,12 @@ def build_parser() -> argparse.ArgumentParser:
     how.add_argument("--resume", action="store_true", help="continue an interrupted install")
     i.add_argument("--cc", default=DEFAULT_CC_URL, help="Command Center URL")
     i.add_argument("--release", default=DEFAULT_RELEASE, help="release directory or URL")
+    i.add_argument(
+        "--release-pubkey",
+        action="append",
+        metavar="KEY",
+        help="also trust this release signing key (base64; dev and testing)",
+    )
     sub.add_parser("run", help="run the daemon (admin socket, check-in, health)")
     s = sub.add_parser("status", help="install, tunnel, support access, services")
     s.add_argument("--json", action="store_true")

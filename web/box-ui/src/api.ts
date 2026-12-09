@@ -8,6 +8,8 @@ export type Health = {
   engine: { ok: true; version: string } | { ok: false; error: string };
 };
 export type Role = "admin" | "user";
+/** The installed release and its notes, from box-manager (SPEC §11.4). */
+export type WhatsNew = { release: string | null; notes: string; updated_at: string | null; unseen: boolean };
 export type Me = { id: number; email: string; role: Role; must_change_password: boolean };
 export type User = Me & { created_at: string; group_ids: number[] };
 
@@ -433,6 +435,9 @@ export const api = {
   setSshPassword: (password: string) =>
     post<{ ok: boolean; message: string }>("/api/ui/access/ssh-password", { password }),
   supportSessions: () => get<{ sessions: SupportSession[] }>("/api/ui/access/sessions"),
+
+  whatsNew: () => get<WhatsNew>("/api/ui/whats-new"),
+  whatsNewSeen: () => post<{ ok: boolean }>("/api/ui/whats-new/seen"),
 };
 
 /** Chat (Open WebUI), optionally with a model (an assistant) selected for a new chat. */

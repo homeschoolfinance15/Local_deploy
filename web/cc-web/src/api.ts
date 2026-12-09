@@ -115,6 +115,49 @@ export type BoxDetail = BoxRow & {
 };
 
 export type BoxEvent = { at: string; kind: string; message: string; operator: string | null };
+
+// ── Releases (SPEC §11.4) ───────────────────────────────────────────────────
+export type Stage = "none" | "lab" | "beta" | "stable";
+export type Channel = "lab" | "beta" | "stable";
+export type Release = {
+  version: string;
+  stage: Stage;
+  withdrawn: boolean;
+  prerelease: boolean;
+  notes: string;
+  source: string;
+  key_id: string;
+  manifest_url: string;
+  components: Record<string, string[]>;
+  platforms: string[];
+  published_at: string | null;
+  imported_at: string;
+  staged_at: string | null;
+  boxes_on: number;
+  boxes_failing: number;
+};
+export type Releases = {
+  releases: Release[];
+  channels: Record<Channel, string | null>;
+  repo: string | null;
+  keys: string[];
+};
+export type UpdateReport = {
+  release: string;
+  state: "downloading" | "applying" | "ok" | "failed" | "rolled_back";
+  message: string;
+  at: string;
+};
+export type BoxUpdate = {
+  channel: Channel;
+  window: { start: string; end: string; timezone: string };
+  pin: string | null;
+  update_now: boolean;
+  target: string | null;
+  current: string | null;
+  report: UpdateReport | null;
+  failed: boolean;
+};
 export type MetricPoint = {
   t: string;
   cpu: number | null;
@@ -300,4 +343,14 @@ export const api = {
   settings: () => get<CCSettings>("/api/settings"),
   newUsbKey: () => post<{ key: string }>("/api/settings/usb-key"),
   setSupportKeys: (keys: string) => put<{ support_keys: string[] }>("/api/settings/support-keys", { keys }),
+
+  releases: () => get<Releases>("/api/releases"),
+  checkReleases: () =>
+    post<{ imported: string[]; skipped: { tag: string; reason: string }[] }>("/api/releases/check"),
+  importRelease: (manifest_url: string) => post<Release>("/api/releases/import", { manifest_url }),
+  setRelease: (version: string, change: { stage?: Stage; withdrawn?: boolean }) =>
+    put<Release>(`/api/releases/${encodeURIComponent(version)}`, change),
+  boxUpdate: (id: number) => get<BoxUpdate>(`/api/boxes/${id}/update`),
+  setPin: (id: number, pin: string | null) => put<BoxUpdate>(`/api/boxes/${id}/update`, { pin }),
+  updateNow: (id: number) => post<BoxUpdate>(`/api/boxes/${id}/update-now`),
 };

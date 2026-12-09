@@ -1,0 +1,86 @@
+name: Release
+
+# Push a tag v<semver> (v0.2.0, v0.3.0-rc.1) to publish a signed release (SPEC §11):
+# bundles are built natively per platform, then one job assembles manifest.json, signs it
+# with the RELEASE_SIGNING_KEY secret and creates the GitHub Release. The Command Center
+# imports it from there (CC_RELEASE_REPO) at stage "none"; an operator then stages it.
+# Release notes: docs/releases/<version>.md if it exists.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bundles:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+      - run: uv run build/bundle.py box-manager --version "$VERSION"
+      - run: uv run build/bundle.py boxd --version "$VERSION"
+      - run: uv run build/bundle.py open-webui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundles-${{ matrix.platform }}
+          path: build/out/*.tar.gz
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: bundles
+    runs-on: ubuntu-24.04
+    # Add required reviewers to this environment in the repo settings to gate publishing.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundles-*
+          path: bundles
+          merge-multiple: true
+      - name: Assemble and sign
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -- "$VERSION" --platforms linux-amd64,linux-arm64 --bundles bundles \
+            --out release --sign --require-trusted --verify-upstream
+          if [ -f "docs/releases/$VERSION.md" ]; then
+            set -- "$@" --notes-file "docs/releases/$VERSION.md"
+          fi
+          uv run build/release.py "$@"
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -- "$GITHUB_REF_NAME" release/* --title "$VERSION" --verify-tag
+          case "$VERSION" in *-*) set -- "$@" --prerelease ;; esac
+          if [ -f "docs/releases/$VERSION.md" ]; then
+            set -- "$@" --notes-file "docs/releases/$VERSION.md"
+          else
+            set -- "$@" --generate-notes
+          fi
+          gh release create "$@"

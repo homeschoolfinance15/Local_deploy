@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
-from bm_testing import FakeRunner, make_release
+from bm_testing import TEST_PUBKEY, FakeRunner, make_release, write_manifest
 
 from box_manager import paths
 from box_manager.access import Access, parse_sessions, sshd_dropin
@@ -14,8 +14,10 @@ from box_manager.release import (
     install_component,
     installed_version,
     platform_keys,
+    trusted_keys,
 )
 from box_manager.system import CommandError, System
+from remote_deploy_shared import signing
 from remote_deploy_shared.hardware import HardwareProfile
 
 
@@ -34,7 +36,8 @@ def test_release_from_url_and_reinstall(tmp_path):
         f = rel / request.url.path.rsplit("/", 1)[-1]
         return httpx.Response(200, content=f.read_bytes()) if f.exists() else httpx.Response(404)
 
-    src = ReleaseSource("https://get.test/releases/stable/", transport=httpx.MockTransport(handler))
+    src = ReleaseSource("https://get.test/releases/stable/", keys=[TEST_PUBKEY],
+                        transport=httpx.MockTransport(handler))  # fmt: skip
     assert src.manifest_url == "https://get.test/releases/stable/manifest.json"
     hw = HardwareProfile(os="linux", arch="arm64", accelerator="cuda")
     art = src.artifact("ollama", hw)  # CUDA build missing → the CPU one
@@ -51,11 +54,46 @@ def test_release_from_url_and_reinstall(tmp_path):
 
 
 def test_release_errors(tmp_path):
+    keys = [TEST_PUBKEY]
     with pytest.raises(ReleaseError, match="Can't read the release manifest"):
-        ReleaseSource(str(tmp_path / "nowhere")).manifest()
-    (tmp_path / "manifest.json").write_text(json.dumps({"release": "1"}))
+        ReleaseSource(str(tmp_path / "nowhere"), keys=keys).manifest()
+    write_manifest(tmp_path, {"release": "1"})
     with pytest.raises(ReleaseError, match="not valid"):
-        ReleaseSource(str(tmp_path)).manifest()
+        ReleaseSource(str(tmp_path), keys=keys).manifest()
+
+
+def test_release_signature_is_checked_before_anything_else(tmp_path):
+    rel = make_release(tmp_path / "rel")
+    keys = [TEST_PUBKEY]
+    assert ReleaseSource(str(rel), keys=keys).manifest().release == "0.1.0"
+    # changed after signing
+    (rel / "manifest.json").write_text((rel / "manifest.json").read_text() + " ")
+    with pytest.raises(ReleaseError, match="signature check failed: signature doesn't match"):
+        ReleaseSource(str(rel), keys=keys).manifest()
+    # signed with another key
+    other, _ = signing.generate()
+    write_manifest(rel, {"release": "0.1.0", "components": {}, "catalog": "x"}, key=other)
+    with pytest.raises(ReleaseError, match="doesn't match any trusted"):
+        ReleaseSource(str(rel), keys=keys).manifest()
+    # no signature at all, or no trusted key configured
+    (rel / "manifest.json.sig").unlink()
+    with pytest.raises(ReleaseError, match="Can't read the release signature"):
+        ReleaseSource(str(rel), keys=keys).manifest()
+    write_manifest(rel, {"release": "0.1.0", "components": {}, "catalog": "x"})
+    with pytest.raises(ReleaseError, match="no release public key"):
+        ReleaseSource(str(rel), keys=[]).manifest()
+    # oversized manifest: refused before verifying or parsing
+    (rel / "manifest.json").write_bytes(b" " * ((1 << 20) + 1))
+    with pytest.raises(ReleaseError, match="too large"):
+        ReleaseSource(str(rel), keys=keys).manifest()
+
+
+def test_trusted_keys_built_in_plus_install_file(tmp_path):
+    system = System(tmp_path)
+    assert trusted_keys(system) == [TEST_PUBKEY]  # conftest: the "built-in" key
+    _, dev = signing.generate()
+    system.write(paths.RELEASE_KEYS, dev + "\n")
+    assert trusted_keys(system) == [TEST_PUBKEY, dev]
 
 
 def test_sshd_dropin_rules():
@@ -172,14 +210,13 @@ def test_manifest_names_must_be_plain(tmp_path):
     good = m["components"]["boxd"]["linux-arm64"]
     hw = HardwareProfile(os="linux", arch="arm64", accelerator="cpu")
     system = System(tmp_path / "root")
-    archive = ReleaseSource(str(rel)).download(
-        ReleaseSource(str(rel)).artifact("boxd", hw), tmp_path / "dl"
-    )
+    src = ReleaseSource(str(rel), keys=[TEST_PUBKEY])
+    archive = src.download(src.artifact("boxd", hw), tmp_path / "dl")
     for version in ("../../../etc", "1.0/../../x", ".hidden", ""):
         with pytest.raises(ReleaseError, match="invalid boxd version"):
             install_component(system, "boxd", archive, version)
     m["components"]["boxd"]["linux-arm64"] = good | {"url": "sub/.."}
-    (rel / "manifest.json").write_text(json.dumps(m))
-    src = ReleaseSource(str(rel))
+    write_manifest(rel, m)
+    src = ReleaseSource(str(rel), keys=[TEST_PUBKEY])
     with pytest.raises(ReleaseError, match="invalid file name"):
         src.download(src.artifact("boxd", hw), tmp_path / "dl2")

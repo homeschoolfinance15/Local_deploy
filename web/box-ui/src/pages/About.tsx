@@ -5,13 +5,21 @@ import owuiLicense from "../../../../build/open-webui/licenses/LICENSE?raw";
 import owuiHistory from "../../../../build/open-webui/licenses/LICENSE_HISTORY?raw";
 import owuiNotice from "../../../../build/open-webui/licenses/LICENSE_NOTICE?raw";
 import type { BoxInfo } from "../api";
+import { Link } from "../ui";
 
-export function About({ info }: { info: BoxInfo }) {
+export function About({ info, release }: { info: BoxInfo; release?: string | null }) {
   return (
     <>
       <h1>About</h1>
       <p>
-        {info.box_name} runs box software v{info.version}.
+        {info.box_name} runs box software v{info.version}
+        {release && (
+          <>
+            {" "}
+            (release {release}, <Link to="/whats-new">what's new</Link>)
+          </>
+        )}
+        .
       </p>
       <section>
         <h2>Chat: Open WebUI</h2>

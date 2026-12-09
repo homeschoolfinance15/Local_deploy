@@ -10,6 +10,19 @@ STATE = INSTALL_ROOT / "manager" / "state"  # root only (0700): install + manage
 INSTALL_STATE = STATE / "install.json"
 MANAGER_STATE = STATE / "manager.json"
 DOWNLOADS = INSTALL_ROOT / "manager" / "downloads"
+# Database copies taken before each update (root only: box can't tamper with what a
+# rollback restores). The newest two are kept.
+BACKUPS = INSTALL_ROOT / "manager" / "backups"
+# box-manager's own previous version, for a self-update that doesn't come up: the
+# box-manager-rollback unit (plain shell, no Python) points current back at it while
+# SELF_UPDATE_PENDING exists (SPEC §11.3 step 5).
+MANAGER_PREVIOUS = INSTALL_ROOT / "manager" / "previous"
+SELF_UPDATE_PENDING = INSTALL_ROOT / "manager" / "self-update-pending"
+# Extra trusted release public keys (dev, the test container): written only by
+# `box-manager install --release-pubkey`; root-owned. Production keys are built in
+# (remote_deploy_shared.signing.RELEASE_PUBLIC_KEYS).
+KEYS_DIR = INSTALL_ROOT / "keys"
+RELEASE_KEYS = KEYS_DIR / "release_pubkeys"
 # ManagerStatus as JSON, world-readable (no secrets): boxctl status for support-ro.
 PUBLIC_STATUS = INSTALL_ROOT / "manager" / "status.json"
 
@@ -19,6 +32,8 @@ OPEN_WEBUI_ENV = DATA / "open-webui" / "open-webui.env"
 # Open WebUI listens only here (no TCP port): boxd's chat gate is its one client. Root
 # (health checks) can traverse the box-owned 0700 directory.
 OPEN_WEBUI_SOCKET = DATA / "open-webui" / "open-webui.sock"
+# The databases an update backs up first and restores on rollback (owner box).
+DATABASES = (DATA / "box.db", DATA / "traces.db", DATA / "open-webui" / "webui.db")
 
 SYSTEMD = P("/etc/systemd/system")
 SSHD_DROPIN = P("/etc/ssh/sshd_config.d/10-remote-deploy.conf")

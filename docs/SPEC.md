@@ -1,6 +1,6 @@
 # Remote Deploy — Product & Technical Spec (v1)
 
-Status: milestones 1-6 and 8 built; 7 (updates) next. Last updated: 2026-12-09 (full review: §13.1 sign-out, §13.1 tools caveat, §12.3).
+Status: milestones 1-8 built; 9 (catalog & lab, Ubuntu USB, GPU paths) next. Last updated: 2026-12-09 (milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
 Internals (modules, schemas, algorithms): see [ARCHITECTURE.md](ARCHITECTURE.md).
 Placeholders: `<domain>` = the operator's company domain (e.g. `yourco.com`).
 
@@ -325,35 +325,39 @@ To verify early on real hardware: Ollama's Metal GPU access when running as a La
 ## 11. Updates
 
 ### 11.1 Build & publish
-Push to GitHub → **GitHub Actions** builds bundles for every platform → uploads them to release storage (GitHub Releases on a public releases repo, or S3/R2) → **signs the release manifest** with the operator's ed25519 key (kept in CI secrets, never on the CC) → registers the release with the CC. The source repo can stay private; signed public downloads are safe.
+Push a tag `v<semver>` (`v0.2.0`, `v0.3.0-rc.1`) → **GitHub Actions** (`release.yml`) runs the tests, builds the `box-manager`, `boxd` and `open-webui` bundles natively on `linux-amd64` and `linux-arm64` (our bundles take the release version; `open-webui` keeps the upstream version, with a `-N` suffix when only our launcher changes) → `build/release.py` writes `manifest.json` and **signs it** with the operator's ed25519 key (the `RELEASE_SIGNING_KEY` CI secret; never in the repo or on the CC; CI refuses a key boxes don't trust) → a **GitHub Release** in this repo with the manifest, its `.sig` and the bundles (decided 2026-12-09, §18 Q3). A tag with `-` becomes a GitHub pre-release. Release notes: `docs/releases/<version>.md`. The CC pulls new releases from the GitHub API every 30 min (or on **Check GitHub now**), verifies the signature and stores them at stage "none"; nothing is offered to boxes until an operator stages it. A release can also be imported by URL (dev, other hosting).
+
+Signatures: ed25519 over the exact file bytes, base64 in `<file>.sig`. The public keys are built into `box-manager` (`RELEASE_PUBLIC_KEYS`) and `get.sh`; more than one may be listed, so a new key can be rolled in before the old one is dropped. The signing key is made once on the operator's laptop (`uv run build/sign.py keygen`).
 
 ### 11.2 Manifest
 ```json
 {
   "release": "1.6.0",
   "components": {
-    "box-manager": { "linux-amd64": {}, "linux-arm64": {}, "darwin-arm64": {} },
-    "boxd":        { "linux-amd64": {}, "linux-arm64": {}, "darwin-arm64": {} },
-    "open-webui":  { "linux-amd64": {}, "linux-arm64": {}, "darwin-arm64": {} },
-    "ollama":      { "linux-amd64-cuda": {}, "linux-amd64-rocm": {}, "linux-amd64-cpu": {},
-                     "linux-arm64-cuda": {}, "darwin-arm64-metal": {} }
+    "box-manager": { "linux-amd64": {}, "linux-arm64": {} },
+    "boxd":        { "linux-amd64": {}, "linux-arm64": {} },
+    "open-webui":  { "linux-amd64": {}, "linux-arm64": {} },
+    "ollama":      { "linux-amd64-cuda": {}, "linux-amd64-cpu": {},
+                     "linux-arm64-cuda": {}, "linux-arm64-cpu": {} },
+    "tailscale":   { "linux-amd64": {}, "linux-arm64": {} }
   },
   "catalog": "v23",
   "min_protocol": 1,
-  "notes": "New: …"
+  "notes": "## What's new\n…"
 }
 ```
-Each entry: `{version, url, sha256}`. `box-ui` is one build, embedded in every `boxd` bundle. `open-webui` entries carry the **upstream version** (e.g. `0.14.0`); bumping it is a deliberate release step that includes re-checking its license (§13.1).
+Each entry: `{version, url, sha256, size}`. `url` is relative to the manifest (our bundles, stored in the same release) or absolute: Ollama and Tailscale are upstream's official builds, downloaded from upstream with the SHA-256 and size pinned in `build/upstream.toml` (Ollama's builds are larger than a GitHub Release file may be; `box-manager` unpacks its `.tar.zst`). `box-ui` is one build, embedded in every `boxd` bundle. `open-webui` entries carry the **upstream version** (e.g. `0.14.0`); bumping it is a deliberate release step that includes re-checking its license (§13.1). The `box-manager` bundle is also under a fixed name, `box-manager-<os>-<arch>.tar.gz`, with a signed `.sha256` file, for `get.sh`. macOS (`darwin-arm64`) entries come with milestone 10.
 
 ### 11.3 On the box (`box-manager`)
-1. Every ~15 min: check in with the CC: "I'm on 1.5.0, what should I run?" The **CC decides** (pins, staged rollouts, windows).
-2. New target + inside update window → download manifest → **verify signature** with the public key built into `box-manager` → download this platform's files → **verify SHA-256** → unpack into `versions/<v>/` (old version untouched).
-3. Back up databases → drain in-flight requests → stop → switch `current` → start (migrations run on start).
-4. Health check (UI, API, Ollama, a test completion, Open WebUI `/health`). Pass → report. Fail → switch back, restore DBs (including `open-webui/webui.db`, which Open WebUI migrates on start), restart, report the error.
-5. `box-manager` updates itself the same way, keeping its previous version as fallback.
+1. Every 15 min: check in with the CC: "I'm on 1.5.0, here is my last update attempt; what should I run?" The **CC decides** (stages, pins, window).
+2. A newer target (**never a downgrade**: database migrations only go forward) inside the box's update window (local time, e.g. 02:00–05:00 in the box's time zone; may cross midnight) → download the manifest and **verify its signature** with the keys built into `box-manager` before reading it → download this platform's changed components → **verify size and SHA-256** → unpack into `versions/<v>/` next to the running one (nothing running is touched; not enough disk → fail before anything stops).
+3. Note which health checks pass now → stop Open WebUI and `boxd` (and any other changed service) → **back up the databases** (`box.db`, `traces.db`, `open-webui/webui.db`; root-only, last 2 kept) → switch `current` → start (migrations run on start).
+4. Health check (`boxd`, Ollama, Open WebUI, a test chat through the gateway) until every check that passed before the update passes again (and `boxd` always; up to 4 min). Pass → report, prune old versions (2 kept). Fail → switch back, restore the databases, restart, report "rolled back" with the reason.
+5. `box-manager` updates itself last: it keeps the previous version linked, switches, and exits; systemd starts the new one, which confirms itself. If the new one keeps failing to start, systemd runs a small rollback unit that switches back to the previous version; it then reports the failure.
+6. A failed release is retried after 15 min, doubling up to once a day. **Update now** in the CC skips the window (not the back-off); `sudo boxctl update --now` on the box skips both. `boxctl update` shows the last attempt.
 
 ### 11.4 In the CC
-Stages: lab boxes → selected clients → everyone. Per-box pins, per-box update windows, version per box in Fleet, failed updates surfaced. After an update the client sees **What's new**.
+**Releases** page: every imported release with its notes, signing key, stage and how many boxes run it or are failing on it. Stages: **none** ("Not rolled out") → **lab** ("Lab boxes") → **beta** ("Lab + beta") → **stable** ("Everyone"). A box follows its update channel (§6.1 config: `lab` follows lab+beta+stable releases, `beta` beta+stable, `stable` stable only) and is offered the newest release at those stages. **Withdraw** stops offering a release (boxes already on it stay; there are no downgrades). Per box (**Box → Updates**): current release, last attempt, pin to a release, **Update now**. A failed update is a box event, and a Fleet alert until the box is on that release or is no longer meant to get it (withdrawn, pinned elsewhere, or a newer release rolled out). After an update the client's admins see **What's new** (the release notes) in the control panel.
 
 ---
 
@@ -379,7 +383,7 @@ Client Settings → **Share health info** off → heartbeats stop; the CC shows 
 - **HTTPS** for everything; the box verifies the CC's certificate.
 - **Device token** per box: random, issued at enrollment, stored 0600 on the box (owned by the `box` service user, because unprivileged `boxd` syncs with it), stored **hashed** in the CC, revocable from the CC.
 - **Minimal data:** health numbers only.
-- **The CC can't control boxes:** it can only state desired release, flags, catalog, and settings (schema-validated). No command execution. Combined with signed releases, a compromised CC cannot run code on boxes, **with one exception:** the CC delivers the operator's support SSH keys, so on boxes where the client has granted support access, whoever controls the CC can add a key and log in as `support` (sudo). Boxes accept only plain single-line public keys (no `command=`/`from=` options, no extra lines). Open question 13: pin or sign the operator keys.
+- **The CC can't control boxes:** it can only state desired release, flags, catalog, and settings (schema-validated). No command execution. Combined with signed releases, a compromised CC cannot run code on boxes: it can only offer releases the operator signed, and boxes never move to an older one (so it can't push a box back onto a release with a known flaw). **One exception:** the CC delivers the operator's support SSH keys, so on boxes where the client has granted support access, whoever controls the CC can add a key and log in as `support` (sudo). Boxes accept only plain single-line public keys (no `command=`/`from=` options, no extra lines). Open question 13: pin or sign the operator keys.
 - Later: per-box certificates (mutual TLS) instead of tokens.
 
 ---
@@ -425,7 +429,7 @@ Chat is **[Open WebUI](https://github.com/open-webui/open-webui)**, run as its o
 **Full Open WebUI experience, a few locks.** `boxd` generates `data/open-webui/open-webui.env`, the only source of Open WebUI's settings (`ENABLE_PERSISTENT_CONFIG=false`: anything changed in its UI is reset on restart). **Power users** (§13.2) get everything an Open WebUI admin would normally switch on (decided 2026-12-09: as close to the normal experience as possible): Workspace (custom models, knowledge collections, prompts, **tools, skills**, with import/export and sharing), web search, channels, notes, memories, automations, code interpreter, voice typing (local Whisper; its model downloads once on first use) and read-aloud. Only these stay locked, because they protect the box: models only through `boxd` (`ENABLE_OLLAMA_API=false`, `ENABLE_DIRECT_CONNECTIONS=false`), models only when shared with the person's groups (`BYPASS_MODEL_ACCESS_CONTROL=false`, §13.2), accounts only from the chat gate (`ENABLE_SIGNUP=false`, nobody is an Open WebUI admin), no Open WebUI API keys (`ENABLE_API_KEYS=false`; apps use `boxd` `/v1`), `ENABLE_FORWARD_USER_INFO_HEADERS=true`, no update banner or telemetry. Not available: image generation (no image model on the box) and admin-only Functions. Everyone else gets the locked-down Chat of §13.2.
 
 - **Web search** uses Open WebUI's keyless provider (the `ddgs` library, pinned to its Yahoo backend). It scrapes search engines, which often block it; in testing it worked intermittently. Reliable search needs a search API provider (e.g. Brave Search API, Tavily, or a SearXNG instance), configured by the operator: open question 8. Search queries leave the box.
-- **Tools and skills run Python on the box** (as the Open WebUI service user). Only Power users (§13.2) can add them. **Not done yet:** Open WebUI still runs as the same OS user as `boxd` (`box`), so a tool can read and change `boxd`'s data (`box.db`, traces, the device token) and reach box-manager's socket: in effect a Power user can make themselves a control-panel admin, and an admin can get root through the client's SSH account. The control panel warns about this on Settings → Groups. Planned fix (open question 12): run Open WebUI as its own OS user that can't read `boxd`'s data.
+- **Tools and skills run Python on the box** (as the Open WebUI service user). Only Power users (§13.2) can add them. Open WebUI runs as the same OS user as `boxd` (`box`), so a tool can read and change `boxd`'s data (`box.db`, traces, the device token) and reach box-manager's socket: in effect a Power user can make themselves a control-panel admin, and an admin can get root through the client's SSH account. **Accepted (decided 2026-12-09, §18 Q12):** Power user is meant for the client's own admin, the person who runs the box for their office and already controls it, so this gives them nothing they don't have. The control panel warns about it on Settings → Groups, so nobody else is made a Power user by accident. A separate OS user for Open WebUI stays possible later.
 
 **License** (checked for v0.14.0, 2026-12-09). BSD-3-Clause plus a branding clause: the "Open WebUI" name and logo must not be removed, changed or obscured, except for deployments under 50 users per 30 days or with an enterprise license. Selling boxes that include it is allowed. Our obligations:
 - Keep its branding visible; no rebranding, theming that hides it, or embedding that crops it (we link to it as its own page; `WEBUI_NAME` stays default).
@@ -510,7 +514,7 @@ One VPS, Docker Compose: FastAPI API + React static + Postgres + Caddy (TLS). Da
 - Employees get only the assistants and forms their groups allow: Open WebUI shares models per group, and `boxd` checks every Chat request and form run again itself (§13.2). Nobody is an Open WebUI admin; `boxd`'s hidden service admin is reachable only over the private socket.
 - Claim codes single-use, expiring, rate-limited; unassigned (USB) machines need the assign code from their screen. Tailscale keys single-use. Login attempts (control panel and CC) limited per email+address, per address and per email. Wi-Fi password deleted from the CC after setup.
 - Device tokens hashed and revocable. App API keys hashed and revocable.
-- Signed release manifests + SHA-256 per file; signing key never on the CC.
+- Signed release manifests (ed25519) + SHA-256 and size per file; signing key only in a CI secret, never on the CC. `get.sh` checks the signature of the installer's checksum file before running anything. No downgrades. A failed update rolls back, databases included.
 - Client temp password must change on first login.
 - Operator access only with the client-granted SSH key; client can revoke it or disconnect the tunnel; all support sessions logged and visible to the client.
 - Traces stay on the box; export only by the client.
@@ -524,7 +528,7 @@ Most of the system can be built and tested on one laptop (the operator's dev mac
 - **CC locally:** `cc-api serve --dev` (SQLite in `./dev/cc/`), optionally Postgres from `deploy/dev.yml`, + Vite dev server. `dev/fake-install.py` plays `box-manager`'s enroll + install progress until milestone 6.
 - **Small CPU model** (e.g. `qwen2.5:0.5b`) plus a small embedding model (e.g. `all-minilm`); gateway tests also run against a fake engine, so CI needs no Ollama.
 - **Open WebUI locally:** `uv run build/bundle.py open-webui` builds the bundle into `build/out/`; `dev/run-open-webui.sh` runs it with the env file `boxd` generates for the dev box.
-- **Updater:** tested against a temp directory and locally served fake releases signed with a dev key, including a deliberately broken release to test rollback.
+- **Updater:** unit-tested against a temp directory with fake releases signed with a test key (switch, backup, rollback, self-update, symlink attacks, windows, back-off); end to end in the throwaway Ubuntu container with real bundles signed with a dev key (`build/release.py --sign --key-file`, `get.sh` with `BOX_RELEASE_PUBKEY`, the dev CC with `release_public_keys`), including a deliberately broken release to test rollback.
 - **Installer:** tested in a throwaway Ubuntu container (Podman), never on the host.
 - **Real hardware later:** a rented cloud NVIDIA GPU server for driver/CUDA paths; the first real machine before the first client; lab boxes for benchmarks; a Mac for the macOS layer.
 
@@ -566,8 +570,8 @@ Most of the system can be built and tested on one laptop (the operator's dev mac
 
 ## 18. Open questions
 1. **First target hardware** for testing milestones 2–6.
-2. **Domain name** for `get.<domain>`, `boxes.<domain>`, and the CC.
-3. **Release storage:** public GitHub releases repo or S3/R2.
+2. **Domain name** for `get.<domain>`, `boxes.<domain>`, and the CC. *For now (2026-12-09): placeholders (`<domain>` in `get.sh`, `example.com` in `deploy/.env.example`).*
+3. ~~Release storage~~ **Decided 2026-12-09:** GitHub Releases of this repo; the CC pulls them (§11.1).
 4. **Tailscale vs Headscale:** recommended Tailscale first; design keeps it swappable.
 5. Mac: confirm Ollama Metal access as a LaunchDaemon; if not, the hidden auto-login user fallback.
 6. Open WebUI: bundle size per platform (CUDA boxes don't change it: no PyTorch), and which upstream packages can be trimmed safely.
@@ -576,6 +580,6 @@ Most of the system can be built and tested on one laptop (the operator's dev mac
 9. Assistants lockdown: a security boundary (default, so `boxd` checks access itself) or only a simpler screen for employees? (§13.2)
 10. Who builds assistants and forms: the client's admin only (default), or also operator templates pushed from the Command Center (later)?
 11. Employees reaching their assistants from outside the office: out of scope for now (default).
-12. Open WebUI's own OS user (§13.1): until then, Power users with Chat tools can run code as `boxd`'s user. Do it before the first client (recommended), or turn tools off for Power users?
-13. Operator SSH keys come from the CC (§12.3): pin their fingerprints at install time, or sign them with the release key (milestone 7)?
+12. ~~Open WebUI's own OS user~~ **Decided 2026-12-09:** not needed for now. Power users are the client's own admin (the person who manages the box for the office), so Chat tools running as `boxd`'s user is an accepted risk (§13.1).
+13. Operator SSH keys come from the CC (§12.3): pin their fingerprints at install time, or sign them with the release key? *Left as is for now (2026-12-09).*
 14. Deleted control-panel users keep their Open WebUI account and chats; someone later given the same email gets them. Delete the Chat account with the user, or keep chats for the business?

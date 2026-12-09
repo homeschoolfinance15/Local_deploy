@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, chatUrl, onUnauthorized, type BoxInfo, type Flags, type Me } from "./api";
+import { ApiError, api, chatUrl, onUnauthorized, type BoxInfo, type Flags, type Me, type WhatsNew as WhatsNewInfo } from "./api";
 import { About } from "./pages/About";
 import { ApiPage } from "./pages/Api";
 import { Assistants } from "./pages/Assistants";
@@ -10,6 +10,7 @@ import { Login } from "./pages/Login";
 import { Models } from "./pages/Models";
 import { Settings } from "./pages/Settings";
 import { Training } from "./pages/Training";
+import { WhatsNew, WhatsNewBanner } from "./pages/WhatsNew";
 import { ErrorBoundary, Link, errorText, navigate, useLocation } from "./ui";
 
 type Page = { path: string; label: string; adminOnly?: boolean; flag?: keyof Flags };
@@ -30,6 +31,8 @@ export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined); // undefined = loading
   const [fatal, setFatal] = useState<string | null>(null);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [whatsNew, setWhatsNew] = useState<WhatsNewInfo | null>(null);
+  const seen = useCallback(() => setWhatsNew((w) => (w ? { ...w, unseen: false } : w)), []);
 
   // Session expired or logged out elsewhere: back to the login screen (unmounting the
   // page also stops its polling).
@@ -46,6 +49,11 @@ export function App() {
   useEffect(() => {
     if (info) document.title = `${info.box_name} · AI Box`;
   }, [info]);
+
+  // After an update, admins get a one-time "What's new" banner (SPEC §11.4).
+  useEffect(() => {
+    if (me?.role === "admin" && !me.must_change_password) api.whatsNew().then(setWhatsNew, () => setWhatsNew(null));
+  }, [me]);
 
   // Already logged in (e.g. a bookmarked /login): go home.
   useEffect(() => {
@@ -87,6 +95,7 @@ export function App() {
 
   let content;
   if (path === "/password") content = <ChangePassword info={info} me={me} onDone={setMe} />;
+  else if (path === "/whats-new" && isAdmin) content = <WhatsNew onSeen={seen} />;
   else if (formSlug) content = <FormRun slug={formSlug} />;
   else if (!page) content = <NotFound />;
   else if (path === "/") content = <Home info={info} me={me} />;
@@ -96,7 +105,7 @@ export function App() {
   else if (path === "/api") content = <ApiPage isAdmin={isAdmin} />;
   else if (path === "/settings") content = <Settings me={me} />;
   else if (path === "/training") content = <Training />;
-  else content = <About info={info} />;
+  else content = <About info={info} release={isAdmin ? whatsNew?.release : undefined} />;
 
   return (
     <>
@@ -140,6 +149,9 @@ export function App() {
         </span>
       </header>
       <main>
+        {whatsNew?.unseen && whatsNew.release && path !== "/whats-new" && (
+          <WhatsNewBanner release={whatsNew.release} onDismiss={seen} />
+        )}
         <ErrorBoundary
           key={path}
           fallback={(e) => (

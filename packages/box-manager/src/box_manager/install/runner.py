@@ -21,7 +21,7 @@ from box_manager.access import Access
 from box_manager.install.state import InstallState, StateStore, StepRecord
 from box_manager.manager_state import ManagerStateStore
 from box_manager.platform.linux import Linux
-from box_manager.release import ReleaseError, ReleaseSource, install_component
+from box_manager.release import ReleaseError, ReleaseSource, install_component, trusted_keys
 from box_manager.system import CommandError, System
 from box_manager.tailscale import Tailscale
 from remote_deploy_shared.catalog import CATEGORY_ALIASES
@@ -314,7 +314,8 @@ class Installer:
     async def step_release(self) -> Outcome:
         hw = self.state.hardware
         assert hw is not None
-        src = ReleaseSource(self.state.release, transport=self.env.release_transport)
+        src = ReleaseSource(self.state.release, keys=trusted_keys(self.sys),
+                            transport=self.env.release_transport)  # fmt: skip
         try:
             manifest = src.manifest()
             installed, missing_optional = {}, []
@@ -334,7 +335,7 @@ class Installer:
         finally:
             src.close()
         self.state.release_version = manifest.release
-        self.state.signature_checked = src.signature_checked
+        self.state.signature_checked = src.signature_key is not None
         self.state.versions = ComponentVersions(
             release=manifest.release,
             boxd=installed.get("boxd"),
@@ -348,8 +349,7 @@ class Installer:
         msg = f"Release {manifest.release}: {parts}"
         if missing_optional:
             msg += f" (not in this release: {', '.join(missing_optional)})"
-        if not src.signature_checked:
-            msg += "; signature check comes with milestone 7"
+        msg += f"; signed (key {src.signature_key})"
         return Outcome(msg)
 
     def _boxd_settings(self) -> str:
@@ -366,7 +366,7 @@ class Installer:
 
     async def step_services(self) -> Outcome:
         self.sys.write(paths.BOXD_SETTINGS, self._boxd_settings(), 0o640, owner=paths.BOX_USER)
-        self.linux.install_units({name: make() for name, make in units.SERVICES.items()})
+        self.linux.install_units(units.all_units())
         self.linux.enable_now(*units.SERVICES)
         # Pick up a new release on a re-run (enable --now doesn't restart running units).
         self.linux.restart("ollama.service", "boxd.service", "open-webui.service")

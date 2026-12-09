@@ -1,7 +1,8 @@
 """systemd units box-manager installs (SPEC §10: start at boot, no login, restart on crash).
 
-All paths go through ``current →`` symlinks, so an update (milestone 7) swaps a link and
-restarts; the units themselves don't change.
+All paths go through ``current →`` symlinks, so an update swaps a link and restarts. The
+units come from box-manager's code: the daemon rewrites them at start, so a new box-manager
+version brings its unit changes with it.
 """
 
 from box_manager import paths
@@ -75,11 +76,16 @@ RestartSec=5
 
 
 def box_manager() -> str:
+    # A new version that keeps crashing (5 starts in 5 minutes) fails the unit, and
+    # OnFailure switches back to the previous version (box_manager_rollback).
     return f"""\
 [Unit]
 Description=box-manager (remote-deploy admin actions, health checks, updates)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+OnFailure=box-manager-rollback.service
 
 [Service]
 ExecStart={paths.box_manager_bin()} run
@@ -87,6 +93,29 @@ Restart=always
 RestartSec=5
 
 {COMMON}"""
+
+
+def box_manager_rollback() -> str:
+    """Plain shell, no Python: it must work when the new box-manager can't even start.
+    Acts only while a self-update is pending (the new version removes the marker once it
+    runs), so a box-manager failing for another reason is never switched to an old one."""
+    manager = paths.current("box-manager").parent
+    # $$ is a literal $ for systemd (which expands $NAME itself).
+    script = (
+        f'cd {manager} && t=$$(readlink previous) && [ -n "$$t" ] && '
+        'ln -sfn "$$t" .current.rollback && mv -T .current.rollback current && '
+        "systemctl reset-failed box-manager.service && systemctl start box-manager.service"
+    )
+    return f"""\
+[Unit]
+Description=Switch box-manager back to its previous version after a failed self-update
+ConditionPathExists={paths.SELF_UPDATE_PENDING}
+ConditionPathIsSymbolicLink={paths.MANAGER_PREVIOUS}
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '{script}'
+"""
 
 
 def install_resume() -> str:
@@ -138,3 +167,9 @@ SERVICES = {
     "open-webui.service": open_webui,
     "box-manager.service": box_manager,
 }
+# Installed but never enabled: started only by OnFailure.
+HELPERS = {"box-manager-rollback.service": box_manager_rollback}
+
+
+def all_units() -> dict[str, str]:
+    return {name: make() for name, make in {**SERVICES, **HELPERS}.items()}

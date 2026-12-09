@@ -3,7 +3,7 @@ import stat
 
 import httpx
 import pytest
-from bm_testing import FakeRunner, GiB, LocalSide, make_release
+from bm_testing import FakeRunner, GiB, LocalSide, make_release, write_manifest
 
 from box_manager import paths
 from box_manager.install.runner import Env, Installer
@@ -150,7 +150,7 @@ async def test_full_install_with_claim_code(machine, tmp_path):
     # release: unpacked into versions/<v>, current → relative link
     link = system.path(paths.current("boxd"))
     assert link.readlink().as_posix() == "versions/0.1.0"
-    assert (link / "bin" / "boxd").read_text() == "#!/bin/sh\n"
+    assert (link / "bin" / "boxd").read_text() == "#!/bin/sh\n# boxd 0.1.0\n"
     assert (system.path(paths.current("ollama")) / "bin" / "ollama").exists()  # no wrapper dir
     assert (system.path(paths.current("tailscale")) / "tailscaled").exists()
     assert not system.exists(paths.DOWNLOADS)  # cleaned at the end
@@ -201,7 +201,7 @@ async def test_full_install_with_claim_code(machine, tmp_path):
     assert saved.config.admin_temp_password is None and saved.config.wifi.password == ""
     assert saved.claim_code is None
     assert stat.S_IMODE(system.path(paths.INSTALL_STATE).stat().st_mode) == 0o600
-    assert "signature check comes with milestone 7" in saved.steps["release"].message
+    assert "; signed (key " in saved.steps["release"].message and saved.signature_checked
 
 
 async def test_required_failure_stops_and_resume_continues(machine, tmp_path):
@@ -424,7 +424,7 @@ async def test_release_checksum_mismatch_fails(machine, tmp_path):
     release = make_release(tmp_path / "release")
     m = json.loads((release / "manifest.json").read_text())
     m["components"]["boxd"]["linux-arm64"]["sha256"] = "0" * 64
-    (release / "manifest.json").write_text(json.dumps(m))
+    write_manifest(release, m)  # signed: only the file itself is wrong
     state = claim_state(release)
     assert await Installer(system, state, env_for(FakeCC(box_config()), LocalSide())).run() == (
         InstallResult.failed

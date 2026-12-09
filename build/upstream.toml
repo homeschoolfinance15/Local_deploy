@@ -1,0 +1,39 @@
+# Third-party builds a release points at (SPEC §4, §11). build/release.py writes these
+# into the signed manifest as they are: boxes download them from upstream and check the
+# SHA-256 pinned here. We don't re-host them: Ollama's builds are bigger than a GitHub
+# Release asset may be.
+#
+# To move to a new version: take the SHA-256 from upstream's published list (Ollama:
+# sha256sum.txt on its GitHub release; Tailscale: the .sha256 next to each tarball), the
+# size from the download, then run `uv run build/release.py … --verify-upstream` once.
+# `keys` are the manifest platform keys the build serves (box-manager picks by accelerator).
+
+[ollama]
+version = "0.40.21"
+
+[ollama.linux-amd64]
+url = "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-linux-amd64.tar.zst"
+sha256 = "cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d972602064d7b"
+size = 1678084821
+keys = ["linux-amd64-cpu", "linux-amd64-cuda"]
+
+[ollama.linux-arm64]
+url = "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-linux-arm64.tar.zst"
+sha256 = "3c1ea88ea926ff2996ded5d2062a4fca3cccde198b2b3997603b10d121a8be67"
+size = 1736527046
+keys = ["linux-arm64-cpu", "linux-arm64-cuda"]
+
+[tailscale]
+version = "1.106.4"
+
+[tailscale.linux-amd64]
+url = "https://pkgs.tailscale.com/stable/tailscale_1.106.4_amd64.tgz"
+sha256 = "b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1"
+size = 41759804
+keys = ["linux-amd64"]
+
+[tailscale.linux-arm64]
+url = "https://pkgs.tailscale.com/stable/tailscale_1.106.4_arm64.tgz"
+sha256 = "60f9338104b1fef6cb1a9bfc2343ada46af245f31ec725851df267b8fa4d987d"
+size = 38399642
+keys = ["linux-arm64"]

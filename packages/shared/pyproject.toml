@@ -3,7 +3,13 @@ name = "remote-deploy-shared"
 version = "0.1.0"
 description = "Pydantic models shared by the box and the Command Center (the protocol contract)"
 requires-python = ">=3.12,<3.13"
-dependencies = ["pydantic>=2.9", "pyyaml>=6.0", "httpx>=0.28", "psutil>=6.1"]
+dependencies = [
+    "pydantic>=2.9",
+    "pyyaml>=6.0",
+    "httpx>=0.28",
+    "psutil>=6.1",
+    "cryptography>=44",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -6,6 +6,7 @@ box-manager calls ``subprocess`` or writes outside ``root`` directly, so the who
 chain is unit-testable on any machine without touching it.
 """
 
+import contextlib
 import errno
 import grp
 import os
@@ -172,6 +173,103 @@ class System:
             self.runner(["chown", owner, str(p)], None, 5)
             return
         os.fchown(fd, *_ids(owner))
+
+    # ── files in directories another user owns (update backups, SPEC §11.3) ───
+    # ``data/`` and everything under it belong to ``box``, which could swap any file or
+    # directory there for a symlink. These walk every path component with ``O_NOFOLLOW``
+    # (from ``root``), so root never reads or writes through a link ``box`` planted.
+
+    def _dir_fd(self, p: str | Path) -> int:
+        """An fd for directory ``p``, opened component by component without following
+        symlinks. A missing component raises FileNotFoundError; a symlink (or a file) in the
+        way raises NotADirectoryError / OSError(ELOOP)."""
+        parts = Path(p).relative_to("/").parts if Path(p).is_absolute() else Path(p).parts
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in parts:
+                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = nfd
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def copy_out(self, src: str | Path, dest: str | Path, mode: int = 0o600) -> bool:
+        """Copy the regular file ``src`` (possibly in a directory another user owns) to
+        ``dest`` (in a root-only directory). False if ``src`` doesn't exist."""
+        src = Path(src)
+        try:
+            dfd = self._dir_fd(src.parent)
+        except FileNotFoundError:
+            return False
+        try:
+            try:
+                fd = os.open(src.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            except FileNotFoundError:
+                return False
+        finally:
+            os.close(dfd)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise OSError(errno.EINVAL, f"{src} is not a regular file")
+            target = self.path(dest)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            out_fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+            try:
+                with os.fdopen(out_fd, "wb") as out:
+                    os.fchmod(out.fileno(), mode)
+                    shutil.copyfileobj(f, out, 1 << 20)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(tmp, target)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+        return True
+
+    def copy_in(self, src: str | Path, dest: str | Path, mode: int, owner: str) -> None:
+        """Copy root's file ``src`` to ``dest`` in a directory another user owns: the temp
+        file is created and renamed relative to the directory's fd, so a symlink anywhere
+        in ``dest``'s path makes this fail instead of writing elsewhere."""
+        dest = Path(dest)
+        dfd = self._dir_fd(dest.parent)
+        tmp = f".{dest.name}.restore"
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=dfd)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                         dir_fd=dfd)  # fmt: skip
+            try:
+                with os.fdopen(fd, "wb") as out, self.path(src).open("rb") as f:
+                    shutil.copyfileobj(f, out, 1 << 20)
+                    out.flush()
+                    os.fchmod(out.fileno(), mode)
+                    self._fchown(out.fileno(), dest, owner)
+                    os.fsync(out.fileno())
+                os.replace(tmp, dest.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp, dir_fd=dfd)
+                raise
+        finally:
+            os.close(dfd)
+
+    def unlink_in(self, p: str | Path) -> bool:
+        """Remove ``p`` (a file or symlink, never followed) in a directory another user
+        owns. False if it wasn't there."""
+        p = Path(p)
+        try:
+            dfd = self._dir_fd(p.parent)
+        except FileNotFoundError:
+            return False
+        try:
+            os.unlink(p.name, dir_fd=dfd)
+            return True
+        except FileNotFoundError:
+            return False
+        finally:
+            os.close(dfd)
 
     def symlink(self, link: str | Path, target: str | Path) -> None:
         """Point ``link`` at ``target`` atomically (the ``current →`` swap)."""

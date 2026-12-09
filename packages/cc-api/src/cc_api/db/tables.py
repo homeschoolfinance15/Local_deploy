@@ -1,6 +1,6 @@
 """Command Center tables (ARCHITECTURE §5). Every change here needs a matching Alembic
 migration in ``db/migrations/versions``; ``tests/test_cc_service.py`` fails on drift.
-Catalog, lab, releases and rollouts arrive with milestones 7-8."""
+Catalog and lab arrive with milestone 9."""
 
 from datetime import datetime
 from typing import Any, ClassVar
@@ -95,6 +95,12 @@ class Box(Base):
     # Unassigned (generic USB) machines only: the code on the machine's screen that the
     # operator must type to assign it. Cleared on assignment.
     assign_code: Mapped[str | None] = mapped_column(String(16), default=None)
+    # Updates (SPEC §11.4): a release this box stays on / goes to regardless of rollout
+    # stages; "Update now" (ignore the update window until the box is on its target); the
+    # box's latest update attempt (UpdateReport as JSON).
+    update_pin: Mapped[str | None] = mapped_column(String(48), default=None)
+    update_now: Mapped[bool] = mapped_column(default=False)
+    update_report: Mapped[dict[str, Any] | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     enrolled_at: Mapped[datetime | None] = mapped_column(default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(default=None)
@@ -152,6 +158,29 @@ class BoxEvent(Base):
     operator_id: Mapped[int | None] = mapped_column(
         ForeignKey("operators.id", ondelete="SET NULL"), default=None
     )
+
+
+class Release(Base):
+    """A signed release imported from release storage (GitHub Releases). ``stage`` is how
+    far it is rolled out: none → lab → beta → stable (the box config's update channel says
+    which stage a box follows). Withdrawn releases are never offered again."""
+
+    __tablename__ = "releases"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    version: Mapped[str] = mapped_column(String(48), unique=True)
+    manifest: Mapped[dict[str, Any]]
+    manifest_url: Mapped[str] = mapped_column(String(2048))
+    signature_url: Mapped[str] = mapped_column(String(2048))
+    key_id: Mapped[str] = mapped_column(String(16))  # the release key that signed it
+    notes: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(20), default="github")  # github | url
+    prerelease: Mapped[bool] = mapped_column(default=False)
+    stage: Mapped[str] = mapped_column(String(10), default="none")
+    withdrawn: Mapped[bool] = mapped_column(default=False)
+    published_at: Mapped[datetime | None] = mapped_column(default=None)
+    imported_at: Mapped[datetime] = mapped_column(default=utcnow)
+    staged_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class CCSetting(Base):
