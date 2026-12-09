@@ -1,0 +1,10 @@
+# Second dev box for the fake fleet: `uv run boxd serve --dev=box2`.
+# Fake engine (canned echo answers), its own ports, same dev Command Center as box1.
+box_name = "box2"
+dev = true
+host = "127.0.0.1"
+port = 8082
+data_dir = "box2"
+engine = "fake"
+cc_url = "http://localhost:9000"
+chat_port = 3002

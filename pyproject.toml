@@ -1,0 +1,50 @@
+[project]
+name = "remote-deploy"
+version = "0.1.0"
+description = "Local AI appliance managed remotely (workspace root)"
+requires-python = ">=3.12,<3.13"
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+remote-deploy-shared = { workspace = true }
+boxd = { workspace = true }
+cc-api = { workspace = true }
+box-manager = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "boxd",
+    "box-manager",
+    "cc-api",
+    "remote-deploy-shared",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "RUF"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's `Depends(...)` in argument defaults is the framework idiom.
+extend-immutable-calls = ["fastapi.Depends"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["box_manager", "boxd", "cc_api", "remote_deploy_shared"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["packages"]
+addopts = "--import-mode=importlib"
+# Test helper modules (cc_testing, bm_testing) importable from any test.
+pythonpath = ["packages/cc-api/tests", "packages/box-manager/tests"]

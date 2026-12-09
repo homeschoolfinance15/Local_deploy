@@ -1,0 +1,10 @@
+# Dev Command Center: `uv run cc-api serve --dev`. Relative paths resolve against this file.
+# SQLite by default (no Docker needed). For Postgres: `docker compose -f deploy/dev.yml up -d`
+# and use database_url = "postgresql+asyncpg://cc:cc@127.0.0.1:5432/cc".
+dev = true
+host = "127.0.0.1"
+port = 9000
+database_url = "sqlite+aiosqlite:///cc/cc.db"
+public_url = "http://localhost:9000"
+# Placeholder until the domain is chosen (SPEC §18).
+get_url = "https://get.<domain>"

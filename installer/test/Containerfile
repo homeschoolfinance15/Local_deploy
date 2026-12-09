@@ -1,0 +1,20 @@
+# A throwaway "fresh Ubuntu Server 24.04" for testing the installer (SPEC §16: never on the
+# host). systemd runs as PID 1 so box-manager can install and start real services.
+#
+#   podman build -t rd-ubuntu-box installer/test
+#   podman run -d --name rd-box --systemd=always --device /dev/net/tun --cap-add NET_ADMIN \
+#       --network pasta:-T,9000,-T,8090 -p 127.0.0.1:8088:80 -p 127.0.0.1:2222:22 rd-ubuntu-box
+#   podman exec -it rd-box bash -c \
+#       'curl -fsSL http://127.0.0.1:8090/get.sh | BOX_GET_URL=http://127.0.0.1:8090 \
+#        BOX_CC_URL=http://127.0.0.1:9000 sh -s -- ACME-XXXX-XXXX'
+#
+# (-T forwards the container's localhost:9000 / :8090 to the dev Command Center and a static
+# server for build/out on the host.) The installer itself adds openssh-server, avahi, ufw.
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends systemd systemd-sysv dbus curl \
+       ca-certificates sudo iproute2 kmod pciutils \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

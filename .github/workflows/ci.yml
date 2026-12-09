@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest -q
+
+  box-ui:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web/box-ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/box-ui/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  cc-web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web/cc-web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/cc-web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  # The cc-api suite again, on Postgres (production's database).
+  cc-api-postgres:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: cc
+          POSTGRES_PASSWORD: cc
+          POSTGRES_DB: cc
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U cc" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run pytest -q packages/cc-api
+        env:
+          CC_TEST_DATABASE_URL: postgresql+asyncpg://cc:cc@127.0.0.1:5432/cc
+
+  # Proves the per-platform bundle builds and runs on each target.
+  # Publishing + signing comes with the Updates milestone.
+  bundle:
+    needs: [python, box-ui]
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-14]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: uv run build/bundle.py boxd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boxd-${{ matrix.runner }}
+          path: build/out/

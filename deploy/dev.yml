@@ -1,0 +1,23 @@
+# Postgres for Command Center development (SPEC §16):
+#   docker compose -f deploy/dev.yml up -d        (or: podman compose …)
+#   CC_DATABASE_URL=postgresql+asyncpg://cc:cc@127.0.0.1:5432/cc uv run cc-api serve --dev
+# dev/cc.toml uses SQLite by default, so this is optional. The cc-api tests can run on it:
+#   CC_TEST_DATABASE_URL=postgresql+asyncpg://cc:cc@127.0.0.1:5432/cc uv run pytest packages/cc-api
+# (they wipe that database).
+
+name: remote-deploy-cc-dev
+
+services:
+  postgres:
+    image: docker.io/library/postgres:17-alpine
+    environment:
+      POSTGRES_USER: cc
+      POSTGRES_PASSWORD: cc
+      POSTGRES_DB: cc
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata-dev:/var/lib/postgresql/data
+
+volumes:
+  pgdata-dev:

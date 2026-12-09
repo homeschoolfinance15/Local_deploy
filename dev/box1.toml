@@ -1,0 +1,14 @@
+# Dev-mode box: `uv run boxd serve --dev` (or --dev=box2 for dev/box2.toml).
+# Relative paths are resolved against this file's directory.
+box_name = "box1"
+dev = true
+host = "127.0.0.1"
+port = 8081
+data_dir = "box1"
+# "ollama" talks to a local Ollama; "fake" needs nothing (canned echo answers).
+engine = "ollama"
+ollama_url = "http://127.0.0.1:11434"
+cc_url = "http://localhost:9000"
+# Chat gate (Open WebUI proxy). Open WebUI itself: dev/run-open-webui.sh box1, on a unix
+# socket in box1/open-webui/. A second dev box needs its own chat_port.
+chat_port = 3000

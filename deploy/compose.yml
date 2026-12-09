@@ -1,0 +1,77 @@
+# Command Center, production (SPEC §14.3): one VPS, Caddy (TLS) → cc-api → Postgres,
+# plus a daily Postgres backup.
+#
+#   cp deploy/.env.example deploy/.env    # fill in the domain, passwords, Tailscale OAuth client
+#   docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build
+#   docker compose -f deploy/compose.yml --env-file deploy/.env exec cc-api cc-api operators create you@example.com
+
+name: remote-deploy-cc
+
+services:
+  postgres:
+    image: docker.io/library/postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cc
+      POSTGRES_DB: cc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "cc"]
+      interval: 10s
+
+  cc-api:
+    build:
+      context: ..
+      dockerfile: deploy/cc-api.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CC_DATABASE_URL: postgresql+asyncpg://cc:${POSTGRES_PASSWORD}@postgres:5432/cc
+      CC_PUBLIC_URL: https://${CC_DOMAIN:?set CC_DOMAIN}
+      CC_GET_URL: https://${GET_DOMAIN:?set GET_DOMAIN}
+      # Caddy is the only way in: trust its X-Forwarded-For (claim-code rate limits use it).
+      CC_FORWARDED_ALLOW_IPS: "*"
+      CC_TAILSCALE_TAILNET: ${TAILSCALE_TAILNET:--}
+      CC_TAILSCALE_OAUTH_CLIENT_ID: ${TAILSCALE_OAUTH_CLIENT_ID:-}
+      CC_TAILSCALE_OAUTH_CLIENT_SECRET: ${TAILSCALE_OAUTH_CLIENT_SECRET:-}
+    expose:
+      - "9000"
+
+  caddy:
+    image: docker.io/library/caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [cc-api]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CC_DOMAIN: ${CC_DOMAIN}
+      GET_DOMAIN: ${GET_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # Daily pg_dump into BACKUP_DIR; dumps older than BACKUP_KEEP_DAYS are pruned.
+  backup:
+    image: docker.io/library/postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+      - ./backup.sh:/backup.sh:ro
+    entrypoint: ["/bin/sh", "/backup.sh"]
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,13 @@
+# Build context for deploy/cc-api.Dockerfile (repo root): keep it small.
+.git
+.venv
+**/node_modules
+**/__pycache__
+.pytest_cache
+.ruff_cache
+build/out
+dev/*/
+deploy/.env
+deploy/backups
+packages/boxd/src/boxd/static
+packages/cc-api/src/cc_api/static

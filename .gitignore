@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+node_modules/
+web/*/dist/
+
+# box-ui build output copied into boxd
+packages/boxd/src/boxd/static/
+# cc-web build output copied into cc-api
+packages/cc-api/src/cc_api/static/
+
+# Dev-mode box and Command Center data (see dev/*.toml)
+dev/*/
+
+# Bundle builder output
+build/out/
+
+# Command Center deployment secrets and local backups
+deploy/.env
+deploy/backups/

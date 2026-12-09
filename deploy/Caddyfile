@@ -1,0 +1,22 @@
+# TLS certificates are automatic (Let's Encrypt). Boxes and operators reach cc-api here.
+{$CC_DOMAIN} {
+	encode zstd gzip
+	# Nothing the CC accepts is anywhere near this (cc-api enforces the same limit).
+	request_body {
+		max_size 1MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+	reverse_proxy cc-api:9000
+}
+
+# Installer bootstrap (SPEC §6.2): `curl -fsSL https://get.<domain> | sh -s -- CODE`.
+# get.sh arrives with milestone 6 (installer/get.sh); until then this answers 503.
+{$GET_DOMAIN} {
+	respond "The installer is not published yet." 503
+}

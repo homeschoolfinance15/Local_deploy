@@ -1,0 +1,135 @@
+# Seed model catalog shipped with boxd (operator-verified models, SPEC §8.4).
+# The Command Center publishes newer versions later. Sizes are Ollama's download sizes;
+# min_memory is what the model needs loaded with its default context.
+version: "seed-1"
+
+defaults:
+  # Best first: a box is offered the first one that fits its hardware.
+  chat: [llama3.3:70b, qwen2.5:32b, gpt-oss:20b, qwen2.5:14b, qwen2.5:7b, llama3.2:3b, qwen2.5:0.5b]
+  embed: [nomic-embed-text, all-minilm]
+
+entries:
+  # ── Chat ────────────────────────────────────────────────────────────────
+  - ref: qwen2.5:0.5b
+    name: Qwen 2.5 0.5B
+    category: chat
+    summary: Tiny and very fast. Good for testing and simple text tasks, not for real work.
+    size_bytes: 398MB
+    min_memory_bytes: 1GB
+    context_tokens: 32768
+    languages: [English, Chinese, multilingual]
+    license: Apache-2.0
+    speed: 3
+    quality: 1
+  - ref: llama3.2:3b
+    name: Llama 3.2 3B
+    category: chat
+    summary: Small and quick. Summaries, short emails and simple questions.
+    size_bytes: 2.0GB
+    min_memory_bytes: 3.5GB
+    context_tokens: 131072
+    languages: [English, German, French, Italian, Portuguese, Hindi, Spanish, Thai]
+    license: Llama 3.2 Community License
+    speed: 3
+    quality: 1
+  - ref: qwen2.5:7b
+    name: Qwen 2.5 7B
+    category: chat
+    summary: Good everyday assistant. Writing, summaries, questions about documents.
+    size_bytes: 4.7GB
+    min_memory_bytes: 6.5GB
+    context_tokens: 32768
+    languages: [English, Chinese, multilingual]
+    license: Apache-2.0
+    speed: 2
+    quality: 2
+  - ref: llama3.1:8b
+    name: Llama 3.1 8B
+    category: chat
+    summary: Good everyday assistant with tool use. Writing, summaries, agents.
+    size_bytes: 4.9GB
+    min_memory_bytes: 6.5GB
+    context_tokens: 131072
+    languages: [English, German, French, Italian, Portuguese, Hindi, Spanish, Thai]
+    license: Llama 3.1 Community License
+    speed: 2
+    quality: 2
+  - ref: qwen2.5:14b
+    name: Qwen 2.5 14B
+    category: chat
+    summary: Strong all-rounder. Careful writing, reasoning over documents, agents.
+    size_bytes: 9.0GB
+    min_memory_bytes: 12GB
+    context_tokens: 32768
+    languages: [English, Chinese, multilingual]
+    license: Apache-2.0
+    speed: 2
+    quality: 2
+  - ref: gpt-oss:20b
+    name: gpt-oss 20B
+    category: chat
+    summary: Reasoning model with strong tool use. Agents, analysis, step-by-step answers.
+    size_bytes: 14GB
+    min_memory_bytes: 16GB
+    context_tokens: 131072
+    languages: [English]
+    license: Apache-2.0
+    speed: 2
+    quality: 3
+  - ref: qwen2.5:32b
+    name: Qwen 2.5 32B
+    category: chat
+    summary: High quality answers and writing. Complex documents and agents.
+    size_bytes: 20GB
+    min_memory_bytes: 24GB
+    context_tokens: 32768
+    languages: [English, Chinese, multilingual]
+    license: Apache-2.0
+    speed: 1
+    quality: 3
+  - ref: llama3.3:70b
+    name: Llama 3.3 70B
+    category: chat
+    summary: Top quality for demanding work. Needs a large GPU or a DGX Spark.
+    size_bytes: 43GB
+    min_memory_bytes: 48GB
+    context_tokens: 131072
+    languages: [English, German, French, Italian, Portuguese, Hindi, Spanish, Thai]
+    license: Llama 3.3 Community License
+    speed: 1
+    quality: 3
+
+  # ── Embeddings (document search in Chat) ────────────────────────────────
+  - ref: nomic-embed-text
+    name: Nomic Embed Text
+    category: embed
+    summary: Turns documents into searchable vectors for Chat's document search. Long passages.
+    size_bytes: 274MB
+    min_memory_bytes: 600MB
+    context_tokens: 8192
+    languages: [English]
+    license: Apache-2.0
+    speed: 3
+    quality: 2
+  - ref: all-minilm
+    name: all-MiniLM
+    category: embed
+    summary: Very small, fast document search vectors. Fine for short English documents.
+    size_bytes: 46MB
+    min_memory_bytes: 200MB
+    context_tokens: 512
+    languages: [English]
+    license: Apache-2.0
+    speed: 3
+    quality: 1
+  - ref: bge-m3
+    name: BGE-M3
+    category: embed
+    summary: Document search vectors for many languages. Best for non-English documents.
+    size_bytes: 1.2GB
+    min_memory_bytes: 1.8GB
+    context_tokens: 8192
+    languages: [multilingual]
+    license: MIT
+    speed: 2
+    quality: 3

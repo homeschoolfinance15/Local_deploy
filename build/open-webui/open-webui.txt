@@ -1,0 +1,2 @@
+# The Open WebUI wheel itself (not in upstream's lock). Hash from PyPI.
+open-webui==0.14.0 --hash=sha256:0d00b4a6b5225f84743d2a45f98876fbb882aacdb1e1d51034373e250b53beab

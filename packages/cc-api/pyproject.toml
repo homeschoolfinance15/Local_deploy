@@ -1,0 +1,30 @@
+[project]
+name = "cc-api"
+version = "0.1.0"
+description = "Command Center API: operators, clients, boxes, provisioning, device API, fleet"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "remote-deploy-shared",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "httpx>=0.28",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "aiosqlite>=0.20",
+    "alembic>=1.14",
+    "pydantic-settings>=2.6",
+    "argon2-cffi>=23.1",
+    "segno>=1.6",
+]
+
+[project.scripts]
+cc-api = "cc_api.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cc_api"]
+# cc-web build output is gitignored but ships inside the wheel / container image.
+artifacts = ["src/cc_api/static/**"]

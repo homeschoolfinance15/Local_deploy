@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/ui.tsx","./src/pages/BoxDetail.tsx","./src/pages/Clients.tsx","./src/pages/Fleet.tsx","./src/pages/Login.tsx","./src/pages/Settings.tsx","./src/pages/SetupCard.tsx","./src/pages/Wizard.tsx"],"version":"5.9.3"}

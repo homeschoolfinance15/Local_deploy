@@ -1,0 +1,581 @@
+# Remote Deploy — Product & Technical Spec (v1)
+
+Status: milestones 1-6 and 8 built; 7 (updates) next. Last updated: 2026-12-09 (full review: §13.1 sign-out, §13.1 tools caveat, §12.3).
+Internals (modules, schemas, algorithms): see [ARCHITECTURE.md](ARCHITECTURE.md).
+Placeholders: `<domain>` = the operator's company domain (e.g. `yourco.com`).
+
+---
+
+## 1. What this is
+
+A **local AI appliance** that an operator sets up and manages for client businesses.
+
+- The operator picks a machine (custom PC, DGX Spark, Mac mini), configures it in their **Command Center**, runs one install command, and ships it.
+- The client **plugs it in** (power + network) and, from any computer in the office, opens a web UI (the **control panel**) to manage models, create API keys, and review/export their recorded AI traffic ("training data"), and opens **Chat** (Open WebUI, with one login) to chat with the models and their documents.
+- Any app that supports a **custom OpenAI-compatible base URL** (Hermes Agent, OpenClaw, a self-made harness, their own code) can use the box as its AI provider. Everything that goes through the box is recorded **per app, per model**, so the client can later fine-tune a model and deploy it back onto the box.
+- The operator maintains every box remotely: monitoring, model catalog, software updates, and hands-on troubleshooting over Tailscale (by person or by AI coding agent), with the client's consent.
+
+Business model: the client pays for a managed, private, on-premises AI that keeps improving. Client data never leaves the building unless the client exports it (or uses Chat's web search, which sends search queries out).
+
+---
+
+## 2. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Box** | A client machine running this software |
+| **Command Center (CC)** | The operator's hosted dashboard + API |
+| **`boxd`** | Main service on the box: client web UI, OpenAI-compatible gateway, traces, sync |
+| **`box-ui`** | The client control panel (React), served by `boxd` |
+| **Open WebUI** | Third-party chat app on the box (§13.1). Uses models only through `boxd`; keeps its own chat history |
+| **Chat gate** | Part of `boxd`: the login-checking reverse proxy in front of Open WebUI (port 3000) |
+| **`box-manager`** | Root service on the box: installer, updater, and a fixed list of admin actions. Not an AI agent |
+| **`boxctl`** | Command-line tool on the box for status/health/logs, used by humans and AI agents over SSH |
+| **App** | Anything calling the box API; identified by its own API key |
+| **Alias** | Stable model name apps use (`assistant`), pointing at the current default model |
+| **Trace / session** | A recorded API call / a group of calls forming one agent task or conversation |
+| **Release** | A signed, tested set of component versions for every platform |
+| **Claim code** | Single-use code linking a freshly installed machine to its config in the CC |
+| **Group** | A set of the client's user accounts ("Front desk"); decides which assistants and forms they get (§13.2) |
+| **Assistant** | A ready-made chatbot the client's admin builds: base model + instructions, served by `boxd` as its own model name (§13.2) |
+| **Form** | A ready-made task: fields + prompt template, filled in on our own page (§13.2) |
+| **Power users** | Built-in group with the full Chat experience and the plain default model (§13.2) |
+
+---
+
+## 3. Platforms & hardware
+
+Two operating systems only: **Linux** and **macOS**. No Windows.
+
+| Machine | OS on the box | Engine | Install path | When |
+|---|---|---|---|---|
+| Custom PC / server, NVIDIA GPU | Ubuntu Server 24.04 (from generic USB) | Ollama (CUDA) | USB → install runs automatically | v1, first |
+| Custom PC, AMD GPU (incl. Strix Halo) | Ubuntu Server 24.04 | Ollama (ROCm) | same | v1 |
+| Custom PC, no GPU | Ubuntu Server 24.04 | Ollama (CPU) | same | v1 (small models) |
+| NVIDIA DGX Spark (ARM64, 128 GB unified) | DGX OS (keep it) | Ollama (CUDA, arm64) | install command | v1 |
+| Existing Ubuntu/Debian machine, cloud GPU VM | existing | Ollama | install command | v1 |
+| Mac mini / Mac Studio (Apple Silicon) | macOS | Ollama (Metal), native | install command after Apple setup | v1, after Linux |
+
+All code is shared; only a thin platform layer differs (`linux.py` / `darwin.py`: service manager, network, hostname, SSH users, firewall).
+
+---
+
+## 4. Technology & packaging
+
+| Part | Tech |
+|---|---|
+| `boxd`, `box-manager`, `boxctl`, Command Center API | **Python 3.12**, FastAPI, httpx (async streaming), SQLAlchemy + Alembic, Pydantic |
+| Box storage | SQLite (`box.db`, `traces.db`) |
+| CC storage | Postgres |
+| `box-ui`, CC web | React + TypeScript + Vite |
+| Chat | **Open WebUI** (pinned upstream release, own bundle; §13.1) |
+| Shared contract | `shared` Python package: Pydantic models for config, heartbeat, hardware profile, release manifest, catalog |
+| Dependencies | `uv` with a locked `uv.lock` |
+| Checks | ruff, pytest; frontend lint/tests |
+| Builds | GitHub Actions |
+
+**Native, not containers, on the box.** Everything runs as normal services (systemd on Linux, launchd on macOS) from versioned folders, updated Chrome-style by `box-manager`. Containers are reserved for later engines that need them (e.g. vLLM). The CC itself may run in Docker Compose.
+
+**Self-contained Python bundles.** A box never uses the system Python and never installs from PyPI at the client's site. CI builds one bundle per platform (`linux-amd64`, `linux-arm64`, `darwin-arm64`): standalone Python (python-build-standalone) + locked dependencies + app code + built `box-ui` files. The Python code is identical everywhere; only the bundle differs. `box-manager` has its own bundle, separate from `boxd`'s, so it can replace `boxd` safely. **Open WebUI** has its own bundle too: standalone Python + upstream's locked package list for the pinned release, **without PyTorch** (all AI runs in Ollama through `boxd`), frontend source maps removed. About 1.8 GB installed / 430 MB download per platform (measured on linux-arm64, v0.14.0). Ollama is downloaded as the official build per platform + accelerator (CUDA / ROCm / Metal / CPU), version pinned by the release.
+
+---
+
+## 5. System overview
+
+```
+┌──────────────────────── CLIENT BOX ──────────────────────────┐
+│  Browser ─┐        Client apps (Hermes, own harness…) ─┐     │
+│           ▼                                            ▼     │
+│  boxd (unprivileged user "box", port 80)                     │
+│    /          box-ui (control panel)                         │
+│    /api/ui/*  backend for box-ui                             │
+│    :3000      chat gate → Open WebUI (login checked)         │
+│    /v1/*      OpenAI-compatible gateway → records traces     │
+│      │ localhost:11434                │ local socket         │
+│      ▼                                ▼                      │
+│  Ollama (localhost only)        box-manager (root)           │
+│  Open WebUI (localhost only; models via boxd /v1)            │
+│                                 install · update · admin     │
+│  tailscaled · sshd (LAN + Tailscale only) · boxctl           │
+│  data/: box.db · traces.db · settings · certs                │
+└───────────────┬──────────────────────────────┬──────────────┘
+   outbound HTTPS only (device token)          ║ Tailscale (operator → box)
+                ▼                              ║
+┌───── COMMAND CENTER (VPS) ──────┐   ┌──── OPERATOR LAPTOP ─────────┐
+│ Fleet · New box · Catalog · Lab │   │ ssh support@<box>            │
+│ Releases · Clients · Settings   │   │ AI coding agent via SSH      │
+│ Postgres · Tailscale API        │   └──────────────────────────────┘
+└─────────────────────────────────┘
+```
+
+**Who talks to whom:**
+- Client browser and apps → `boxd`, over the office network. Works with no internet.
+- Browser → chat gate (`boxd`, port 3000) → Open WebUI on localhost. Open WebUI → `boxd` `/v1` (its own app key) for chat and embeddings; it never talks to Ollama.
+- `boxd` → Ollama on localhost. Ollama is never reachable from the network.
+- `boxd` → `box-manager` over a local socket, for admin actions only.
+- Box → CC: outbound HTTPS only (enroll, config sync, heartbeat, update check-in). The CC never connects into boxes and cannot run commands on them.
+- Operator (or operator's AI agent) → box: SSH over Tailscale, only with the support key the client granted.
+
+---
+
+## 6. Provisioning: dashboard → shipped box
+
+### 6.1 New box wizard (CC)
+Operator enters:
+- Client, **box name** (slug: `acme-dental` → `acme-dental.local`)
+- **Machine type**: Custom PC / DGX Spark / Mac mini (the model list is filtered to what fits)
+- **Models to preload** and the **default per category**, with a live memory/disk budget
+- Optional custom model upload (GGUF) *(not built yet: comes with the catalog work, milestone 9)*
+- Network: Ethernet only, or Ethernet + Wi-Fi (name + password)
+- Client admin email (temp password generated)
+- Defaults: health sharing on/off, trace recording on/off, model policy (§8.3), support access granted at order time yes/no. These are **defaults**: once the client changes a setting on the box, the client's choice wins and later CC changes to it are ignored.
+- Update channel + update window, feature flags
+
+**Create** → config stored in the CC, a **claim code** generated (e.g. `ACME-7K2Q-M4XD`: client prefix + 8 unambiguous characters, single-use, 7-day expiry; a new code replaces the old one; a hardware mismatch doesn't burn it), and the CC shows **step-by-step instructions for the chosen machine** plus a printable **setup card + sticker** (box name, URL, QR code, admin email, temp password), printed from the browser.
+
+### 6.2 Per machine
+- **DGX Spark:** finish NVIDIA first-boot setup → Terminal → paste `curl -fsSL https://get.<domain> | sudo sh -s -- ACME-7K2Q`
+- **Mac mini:** finish Apple setup screens → Terminal → same command
+- **Custom PC:** boot the **one generic USB** (never customised per client). It installs Ubuntu unattended, then runs the installer in *unassigned* mode, enrolling with the fleet-wide **USB enrollment key** baked into the USB (rotated in CC Settings; rotating means rebuilding the USB); the machine appears in the CC as "New machine, unassigned" with its detected hardware; the operator clicks **Assign → client** and types the short **assign code** the machine shows on its screen (and in the install output), which proves it's the machine on their bench and not a look-alike enrolled with a leaked USB key. (Or install Ubuntu manually and paste the command.)
+- **Bench checklist (custom PCs):** set BIOS "Restore on AC power loss → Power On".
+
+The CC shows **live install progress** until **✅ Ready to ship**.
+
+### 6.3 What the install does
+`get.sh` is tiny: detect OS/arch → download the `box-manager` bundle → verify its signature → run `box-manager install --claim <code>`. `box-manager` then (each step idempotent, resumable after reboot):
+1. Detect hardware (OS, CPU arch, GPU type, RAM, VRAM/unified memory, disk) → **hardware profile**.
+2. **Enroll** with the claim code → receives device ID, **device token**, box config, one-time Tailscale key. Aborts if the hardware doesn't match the chosen machine type. Claim code is burned.
+3. Prerequisites: NVIDIA driver if missing (`ubuntu-drivers`), AMD kernel driver check; nothing on DGX OS/macOS.
+4. Create the directory layout and the `box` service user; install the assigned release (`boxd`, Ollama, Open WebUI, catalog).
+5. Hostname + mDNS name `<box-name>.local`.
+6. **Tailscale**: install `tailscaled` as a system service, join the operator's tailnet with the one-time key, hostname `<box-name>`, tag `tag:box`, key expiry disabled.
+7. **Wi-Fi** if provided: saved as a NetworkManager profile if NetworkManager runs, otherwise as a netplan file; it connects at the client's site.
+8. **SSH + accounts** (§7.3): client `admin` account, `support` and `support-ro` accounts; operator's support keys (CC **Settings → Support SSH keys**) installed only if support access was granted at order time (otherwise the client grants it later in Settings); firewall allows SSH only from the LAN and Tailscale.
+9. **Always-on settings** (§10).
+10. Client admin account in `boxd` with the temp password (must change on first login).
+11. Download preload models (on the operator's fast bench internet), set aliases, load defaults.
+12. **Self-test**: chat through the gateway, UI reachable, Open WebUI healthy behind the chat gate, Tailscale up, heartbeat accepted.
+13. Report **Ready to ship**. The CC then deletes the Wi-Fi password and the admin temp password from its database (the Tailscale key is never stored: it's minted at enrollment and handed straight to the box).
+
+**Required vs optional steps.** Only what the client needs to use the box is required: hardware detection, directory layout and services, `boxd` + Ollama, the client admin account, always-on settings, and the chat self-test. Everything else is **optional and never aborts the install**: Tailscale, Wi-Fi, SSH support key, model downloads beyond the first default, and enrollment with the CC (when the CC is unreachable or not set up yet, the install runs in **local mode** from a config file and enrolls later).
+- A failed or skipped optional step is recorded with its error, and the result is **✅ Ready** or **⚠️ Ready with warnings** (e.g. "Remote access not set up: no Tailscale credentials in the CC").
+- `box-manager` **retries** optional steps in the background (it asks the CC for a Tailscale key at every check-in until it has joined, so setting up Tailscale credentials in the CC is enough; no per-box button). A failed required step stops the install; re-running the same command (or `box-manager install --resume`) continues from that step.
+- `boxctl status` and the client's Settings show each optional component as `ok / not set up / failed`.
+
+### 6.4 At the client
+- Plug in power + Ethernet (recommended; zero steps). Wi-Fi works if configured at the bench.
+- The box reconnects to Tailscale and the CC by itself.
+- Client opens `http://<box-name>.local` (or scans the QR) → logs in → sets a new password. **Open Chat** takes them to `http://<box-name>.local:3000`, already logged in.
+- If `.local` doesn't work on their network: plug a screen into the box, and the status screen (§7.5) shows its IP address.
+
+---
+
+## 7. Access & networking
+
+### 7.1 Two paths
+1. **Client path — office network.** Control panel (port 80), API (`/v1`, port 80), Chat (port 3000), and the client's own SSH. No VPN, no accounts elsewhere. Works from day one.
+2. **Operator path — Tailscale.** A private encrypted network between the operator's devices and every box, working through any router with no port forwarding. Used **only for hands-on access** (SSH by the operator or the operator's AI agent). Health reports, config and updates go over normal HTTPS, not Tailscale.
+
+No inbound ports are opened on the client's router. Nothing on the box is reachable from the public internet.
+
+### 7.2 Client controls (Settings → Access)
+| Control | Effect |
+|---|---|
+| **Grant / Revoke support access** | Installs / removes the operator's SSH public key. Revoked = operator can't log in; tunnel stays up |
+| **Disconnect / Reconnect tunnel** | Turns Tailscale off/on. Off = no path to the box at all; updates and health reports still work. Reconnect needs no new setup |
+| **Change SSH password** | For the client's own `admin` SSH account |
+| **Support sessions log** | When the operator connected and for how long |
+
+The CC Fleet page shows `Support access: granted / revoked` and `Tunnel: connected / off` for each box.
+
+### 7.3 SSH accounts on the box
+| Account | Who | Auth | Rights |
+|---|---|---|---|
+| `admin` | Client (or their IT person) | Password set by client | sudo (with a UI note that manual changes may be overwritten by updates) |
+| `support-ro` | Operator / operator's AI agent | Operator SSH key (when granted) | Read-only: `boxctl status/health/logs/gpu/disk/models` |
+| `support` | Operator / operator's AI agent | Operator SSH key (when granted) | sudo: fixes, restarts, updates |
+
+- SSH is reachable only from the LAN (private address ranges) and Tailscale, enforced by the firewall (ufw, default deny); password login allowed only for `admin`, and only from the LAN.
+- All SSH sessions are logged (who, when, how long; commands for `support` accounts) and shown to the client as the support sessions log.
+- The client's Settings shows their connection details (`ssh admin@<box-name>.local`, copy button).
+
+### 7.4 AI agent troubleshooting
+The operator can point an AI coding agent (e.g. Claude Code on their laptop, which is on the tailnet) at a box: *"Acme says chat is slow; SSH into `acme-dental` and find out why."*
+- The agent uses the operator's SSH key; it starts as `support-ro` and only uses `support` for changes the operator approves.
+- **`boxctl`** gives agents (and humans) structured answers instead of digging through the OS:
+  `boxctl status` · `boxctl health` · `boxctl logs <service>` · `boxctl gpu` · `boxctl disk` · `boxctl models` · `boxctl restart <service>` · `boxctl update --now`. Every command supports `--json`.
+- **Later:** a "fleet" MCP server on the operator's laptop exposing tools (`list_boxes`, `box_status`, `box_logs`, `box_health`, `restart_service`) built on the CC API (for metrics) and SSH over Tailscale (for actions). It does not give the CC command rights.
+
+### 7.5 Screen & keyboard (optional, rarely needed)
+- **Custom PC (Ubuntu Server, no desktop):** the console shows a **status screen**: box name, `http://<box-name>.local`, LAN IP, service status, default model, network/tunnel status, version, followed by a login prompt for `admin`.
+- **DGX Spark / Mac mini:** the normal desktop; a shortcut opens the web UI.
+- No desktop is installed on custom PCs.
+
+### 7.6 HTTPS names (milestone 11)
+- `https://<box-name>.boxes.<domain>`: public DNS record pointing at the box's LAN IP (reported in heartbeats); certificate via Let's Encrypt DNS-01, obtained by the CC and pushed to the box.
+- Caveat: some routers block public names that resolve to private IPs (DNS-rebind protection) → fallback `http://<box-name>.local`.
+
+### 7.7 Later
+Wi-Fi setup hotspot (`AI-Box-Setup` + captive page), "find my box" page (`setup.<domain>`), client remote use from outside the office (employees reaching their assistants from home included: out of scope for milestone 8).
+
+---
+
+## 8. Gateway, models & engines (`boxd`)
+
+### 8.1 OpenAI-compatible API
+Base URL `http://<box-name>.local/v1` (HTTPS name later). Auth: `Authorization: Bearer <app key>`.
+
+| Endpoint | v1 |
+|---|---|
+| `POST /v1/chat/completions` (streaming, tool calls) | ✅ |
+| `POST /v1/completions` | ✅ |
+| `POST /v1/embeddings` | ✅ |
+| `GET /v1/models` (aliases + callable models) | ✅ |
+| `POST /v1/audio/transcriptions` (dictation) | later (whisper.cpp) |
+| `POST /v1/audio/speech` | later |
+
+Ollama does the inference. `boxd` is the front door: it checks the key, identifies the app, resolves the model, forwards to Ollama, streams the answer back, records the trace, and adds `X-Box-Call-Id`. Ollama listens on localhost only, because on its own it has no authentication and its API would let anyone on the network delete or download models.
+
+### 8.2 One API, three identifiers
+| | Identifies | Example |
+|---|---|---|
+| Base URL | The box (same for every app) | `http://acme-dental.local/v1` |
+| API key | **Which app** is calling (one key per app) | Hermes key, My Harness key |
+| `model` field | **Which model** answers (per request) | `assistant`, `llama3.1:8b` |
+
+Aliases in v1: `assistant` (chat) and `embed` (embeddings; required for document search in Chat); later `dictation`, `voice`. Apps use the alias, so changing the default model never requires reconfiguring apps. Custom models have their own names.
+
+### 8.3 Model states & policy
+- **Available** (catalog) → **Installed** (on disk) → **Running** (in memory).
+- The default model per category is **always loaded** (pinned at boot, `keep_alive: -1`).
+- **Model policy** (per box; operator sets the default, client can change it):
+  - **Default only** (default value): only aliases are callable; other installed models are ready to become the default.
+  - **Any installed model**: apps may request any installed model by name; Ollama loads it on demand (first call slower) and unloads idle models when memory is needed.
+- Models page shows a memory bar of what's currently loaded.
+
+### 8.4 Adding models
+- **Catalog** (operator-verified): one click.
+- **Ollama library**: by name.
+- **Hugging Face**: GGUF repos via `hf.co/<user>/<repo>:<quant>`. Non-GGUF is out of scope (operator can convert as a service).
+- **Upload**: GGUF file (e.g. their fine-tune).
+- Pre-checks: disk space and memory fit vs. the hardware profile.
+- Labels: **Verified** (catalog) vs **Added by you** (best-effort support).
+
+### 8.5 Engines
+An engine interface lets new engines slot in behind the same API (ARCHITECTURE §3.1). v1: Ollama. Later: whisper.cpp (dictation), a TTS engine, **vLLM** as a "high-traffic" option for boxes with many concurrent users/agents on NVIDIA (chosen per box in the CC, invisible to apps).
+
+---
+
+## 9. Data on the box
+
+### 9.1 Where everything lives
+`data/` directory (Linux `/opt/remote-deploy/data`, macOS `/Library/Application Support/RemoteDeploy/data`), outside version folders, never touched by updates, backed up locally before each update.
+- `box.db`: users, login sessions, apps/keys, aliases, settings, groups, assistants, forms
+- `open-webui/`: Open WebUI's own data: chat history (`webui.db`), uploaded files, vector index (Chroma), its generated config (`open-webui.env`)
+- `traces.db`: all recorded API traffic
+- `models/`: model files
+
+### 9.2 Chat history (Open WebUI)
+- Chats live in **Open WebUI's own database** (`data/open-webui/webui.db`); each user sees only their own.
+- Every model call Open WebUI makes goes through `boxd` with its app key, so it is also recorded as **traces** under the app "Open WebUI" (training data). Open WebUI forwards the user and chat ID (`X-OpenWebUI-User-Email`, `X-OpenWebUI-Chat-Id`), which `boxd` uses for session grouping.
+- Open WebUI's background calls (title generation, search-query generation) are also recorded; Training data labels them so they can be filtered out.
+- Deleting a chat in Open WebUI removes it from chat history only; its traces follow trace retention.
+
+### 9.3 Trace recording
+**Every text-model API call through the gateway is recorded** (voice later), organised **App → Model → Sessions**.
+- Recorded: full request (messages, tools, params), full response (streams reassembled), tool calls, token usage, latency, status, app, alias + actual model, timestamps, session, tags, feedback.
+- **App identification = API key.** Clients create one key per app in **API → Connect an app**: presets (Hermes Agent, OpenClaw, …) with paste-in instructions, or **Other** with a custom name (e.g. a self-made harness). Chat is the built-in app "Open WebUI" (created automatically; its key is managed by `boxd`). Requests without a valid key are rejected. Renaming an app relabels its traces. The UI warns that sharing one key between apps mixes their traces.
+- Only apps that allow a custom OpenAI-compatible base URL are supported. Others are out of scope.
+- Recording is **on by default** per app; the client can turn it off per app. Retention per app (30 days / 1 year / forever).
+- **Session grouping:** `X-Session-Id` / `X-Trace-Id` header if sent (Chat: Open WebUI's chat id); otherwise automatic prefix matching (agents resend the conversation so far; a call extending a recent call's conversation from the same app is the same session).
+- Embedding calls are recorded too (input text, not the vectors) but belong to no session; Training data shows their count per model.
+- **Optional headers** for self-made harnesses: `X-Session-Id`, `X-Box-Tags: a,b`, `X-Box-Agent: planner` (sub-label shown as a sub-folder).
+- **No redaction or masking.** Traces are stored and exported exactly as recorded.
+
+### 9.4 Training data page & export
+- Tree **App → Model → Sessions**; session detail shows every step (prompts, tool calls, results, answer).
+- Filters: app, model, date, tag, rating, text in the first message; Chat background tasks (titles, tags, follow-ups) hidden unless asked for. Stats: sessions, reviewed, marked good, marked bad.
+- Review: 👍/👎, correct an answer, add tags, delete a session. Feedback API: `POST /v1/box/feedback {call_id | session_id, rating, correction?}` (`session_id` may be the app's own `X-Session-Id`; without `call_id` a correction replaces the session's last answer).
+- **Export** any filter as fine-tuning JSONL (OpenAI chat format incl. tool calls; corrections replace originals) or raw JSON. What the client does with it (fine-tune, give to the operator, share, sell) is their choice.
+
+### 9.5 Fine-tune loop (later)
+Export → LoRA fine-tune (operator service on rented GPU; on-box for small models later) → compare new vs current on held-out traces → upload as custom model → set as default (apps keep using `assistant`) → old model kept for undo.
+
+### 9.6 Backups (later)
+v1 keeps everything on one disk. Roadmap: backup to a USB drive / office NAS, and optional client-encrypted off-site backup.
+
+---
+
+## 10. Always-on behaviour
+
+| | Linux | macOS |
+|---|---|---|
+| Start at boot, no login, restart on crash | systemd units (`Restart=always`, enabled) | LaunchDaemons (`RunAtLoad`, `KeepAlive`) |
+| Services | `ollama`, `boxd`, `open-webui`, `box-manager`, `tailscaled` | same; Ollama **CLI server** (not the menu-bar app), Tailscale **`tailscaled` daemon** (not the App Store app) |
+| Never sleep | mask sleep/suspend/hibernate targets | `pmset` sleep 0 (display may sleep), wake on network |
+| Power back after outage | BIOS setting (bench checklist) | `pmset autorestart 1` |
+| OS updates | security patches automatic (`unattended-upgrades`); kernel + NVIDIA driver **held**, shipped via releases; reboots only in the update window | macOS security responses allowed; macOS upgrades off, shipped via releases |
+| Disk encryption (optional) | LUKS with **TPM auto-unlock** (boots unattended) | FileVault **off by default** (it blocks unattended boot); on request with the caveat explained; planned restarts use authenticated restart |
+| Self-healing | systemd watchdog; `box-manager` health checks restart services; journald size capped | `box-manager` health checks; log rotation |
+
+To verify early on real hardware: Ollama's Metal GPU access when running as a LaunchDaemon with no user logged in (fallback: auto-login hidden service user).
+
+---
+
+## 11. Updates
+
+### 11.1 Build & publish
+Push to GitHub → **GitHub Actions** builds bundles for every platform → uploads them to release storage (GitHub Releases on a public releases repo, or S3/R2) → **signs the release manifest** with the operator's ed25519 key (kept in CI secrets, never on the CC) → registers the release with the CC. The source repo can stay private; signed public downloads are safe.
+
+### 11.2 Manifest
+```json
+{
+  "release": "1.6.0",
+  "components": {
+    "box-manager": { "linux-amd64": {}, "linux-arm64": {}, "darwin-arm64": {} },
+    "boxd":        { "linux-amd64": {}, "linux-arm64": {}, "darwin-arm64": {} },
+    "open-webui":  { "linux-amd64": {}, "linux-arm64": {}, "darwin-arm64": {} },
+    "ollama":      { "linux-amd64-cuda": {}, "linux-amd64-rocm": {}, "linux-amd64-cpu": {},
+                     "linux-arm64-cuda": {}, "darwin-arm64-metal": {} }
+  },
+  "catalog": "v23",
+  "min_protocol": 1,
+  "notes": "New: …"
+}
+```
+Each entry: `{version, url, sha256}`. `box-ui` is one build, embedded in every `boxd` bundle. `open-webui` entries carry the **upstream version** (e.g. `0.14.0`); bumping it is a deliberate release step that includes re-checking its license (§13.1).
+
+### 11.3 On the box (`box-manager`)
+1. Every ~15 min: check in with the CC: "I'm on 1.5.0, what should I run?" The **CC decides** (pins, staged rollouts, windows).
+2. New target + inside update window → download manifest → **verify signature** with the public key built into `box-manager` → download this platform's files → **verify SHA-256** → unpack into `versions/<v>/` (old version untouched).
+3. Back up databases → drain in-flight requests → stop → switch `current` → start (migrations run on start).
+4. Health check (UI, API, Ollama, a test completion, Open WebUI `/health`). Pass → report. Fail → switch back, restore DBs (including `open-webui/webui.db`, which Open WebUI migrates on start), restart, report the error.
+5. `box-manager` updates itself the same way, keeping its previous version as fallback.
+
+### 11.4 In the CC
+Stages: lab boxes → selected clients → everyone. Per-box pins, per-box update windows, version per box in Fleet, failed updates surfaced. After an update the client sees **What's new**.
+
+---
+
+## 12. Box ↔ Command Center communication
+
+### 12.1 Channels (the box always initiates)
+| Channel | From | Frequency | Content |
+|---|---|---|---|
+| Enroll | `box-manager` | once | claim code + hardware profile → device ID, token, config, Tailscale key |
+| Install progress | `box-manager` | during install | step + status for the live wizard view |
+| Config sync | `boxd` | every 5 min (ETag); within 60 s when heartbeats run (the heartbeat reply carries the current config ETag) | catalog version, feature flags, settings; the request says whether health sharing is on, so the CC shows "Reporting off" without heartbeats |
+| Heartbeat | `boxd` | every 60 s, **only if health sharing is on** | see §12.2 |
+| Update check-in | `box-manager` | every 15 min, **always** | box ID + current versions → desired release + the operator's current support keys (none for unassigned machines) |
+| Remote access | `box-manager` | at each check-in until Tailscale is joined | → one-time Tailscale key, or why there isn't one (rate-limited: 1 key per box per 10 min) |
+| Assignment | `box-manager` | during install of an unassigned machine (USB key) | polls until the operator assigns it → box config |
+| Lab jobs | `boxd` on lab boxes | polling | model verification jobs + results |
+
+### 12.2 Heartbeat contents
+Release, uptime, CPU/RAM/GPU/VRAM/disk usage, loaded and default models, request counts, latencies, errors, trace storage **size**, LAN IP, tunnel status, support-access status. **Never prompts, responses, chats, traces, or documents.**
+Client Settings → **Share health info** off → heartbeats stop; the CC shows "Reporting off". The page states plainly that the update check-in (box ID + version only) continues, because it's needed for updates and security fixes.
+
+### 12.3 Security
+- **HTTPS** for everything; the box verifies the CC's certificate.
+- **Device token** per box: random, issued at enrollment, stored 0600 on the box (owned by the `box` service user, because unprivileged `boxd` syncs with it), stored **hashed** in the CC, revocable from the CC.
+- **Minimal data:** health numbers only.
+- **The CC can't control boxes:** it can only state desired release, flags, catalog, and settings (schema-validated). No command execution. Combined with signed releases, a compromised CC cannot run code on boxes, **with one exception:** the CC delivers the operator's support SSH keys, so on boxes where the client has granted support access, whoever controls the CC can add a key and log in as `support` (sudo). Boxes accept only plain single-line public keys (no `command=`/`from=` options, no extra lines). Open question 13: pin or sign the operator keys.
+- Later: per-box certificates (mutual TLS) instead of tokens.
+
+---
+
+## 13. Client UI (`box-ui`)
+
+| Page | Contents |
+|---|---|
+| First run | Log in with temp password → set new password → welcome |
+| Home: My assistants | Everyone lands here: cards for the assistants and forms their groups give them (§13.2) |
+| Open Chat | Button/link to Chat (Open WebUI, §13.1) at `http://<box-name>.local:3000`, already logged in |
+| Models | Catalog by category with plain-language cards (good for, speed, quality, memory, context in pages, languages, license); fits / tight / won't fit for this box; install with progress; set default; remove; Add model (Ollama / Hugging Face / upload); memory bar |
+| API | Base URL; **Connect an app** (preset or Other → named key); copy buttons; examples (curl, Python, JS); optional headers; feedback API |
+| Training data | §9.4 |
+| Assistants, Forms | Admin pages to build them and choose which groups get them (§13.2) |
+| Settings | Users (admin / user roles); **Groups** (§13.2); **Access** (§7.2: support access, tunnel, SSH password + connection details, sessions log); Share health info; trace recording + retention per app; model policy; Wi-Fi; box info (name, version, hardware) |
+| What's new | Release notes after updates |
+
+Roles: **admin** (everything) and **user** (My assistants, Open Chat, API docs). What a user gets in Chat depends on their groups (§13.2). Feature flags from the CC can show/hide features.
+
+### 13.1 Chat: Open WebUI
+Chat is **[Open WebUI](https://github.com/open-webui/open-webui)**, run as its own service instead of a chat screen we build. It gives clients a mature chat app: history, search, file upload and document chat (RAG), knowledge collections, tools, and agent features.
+
+**How it connects**
+- Listens only on a unix socket in the `box`-owned data directory (no TCP port). Browsers reach it through the **chat gate** in `boxd` on port 3000.
+- Uses models **only through `boxd`**: `OPENAI_API_BASE_URL` = `boxd` `/v1`, with the key of the built-in app "Open WebUI". Its Ollama connection is turned off. So every chat and embedding call is recorded as traces and follows the model policy.
+- Sees only chat aliases (`assistant`; `embed` is hidden from its model list). Default model `assistant`.
+
+**Documents & RAG** (all local, all models via `boxd`)
+- Text extraction (PDF, Word, Excel, PowerPoint, OCR of scans) runs inside Open WebUI.
+- Embeddings: `RAG_EMBEDDING_ENGINE=openai` → `boxd` alias `embed` (an Ollama embedding model). No PyTorch and no model downloads inside Open WebUI.
+- Vector index: **Chroma**, embedded (files in `data/open-webui/vector_db`). No separate database service.
+- Verified with v0.14.0: PDF upload → extraction → Chroma → answer, every AI call through `boxd`.
+- Every box therefore needs an embedding model installed and the `embed` alias set (catalog default).
+
+**Single sign-on** (Open WebUI "trusted header" mode)
+- The chat gate checks the `boxd` login cookie (cookies are shared across ports on the same host). Not logged in → redirect to the control panel login, then back to Chat. Temp password not changed yet → redirect to the control panel.
+- Logged in → the gate strips any incoming `X-Box-User-*` headers and adds `X-Box-User-Email`, `X-Box-User-Name`, `X-Box-User-Role: user`. Open WebUI creates the account on first visit.
+- Accounts map **by email**. Everyone, including control-panel admins, is a regular **user** in Open WebUI. Its admin panel can add model connections that bypass `boxd` and can read other users' chats, so nobody gets it. Users are managed in the control panel.
+- If the browser's Open WebUI session belongs to a different email than the `boxd` login, Open WebUI rejects it and signs in again. Signing out of Chat also signs out of `boxd`, except when the Chat session being signed out is someone else's (that's Open WebUI clearing a previous person's session on a shared browser): the gate asks Open WebUI first.
+- Password changes inside Open WebUI are disabled (trusted-header mode); passwords live in `boxd`.
+
+**Full Open WebUI experience, a few locks.** `boxd` generates `data/open-webui/open-webui.env`, the only source of Open WebUI's settings (`ENABLE_PERSISTENT_CONFIG=false`: anything changed in its UI is reset on restart). **Power users** (§13.2) get everything an Open WebUI admin would normally switch on (decided 2026-12-09: as close to the normal experience as possible): Workspace (custom models, knowledge collections, prompts, **tools, skills**, with import/export and sharing), web search, channels, notes, memories, automations, code interpreter, voice typing (local Whisper; its model downloads once on first use) and read-aloud. Only these stay locked, because they protect the box: models only through `boxd` (`ENABLE_OLLAMA_API=false`, `ENABLE_DIRECT_CONNECTIONS=false`), models only when shared with the person's groups (`BYPASS_MODEL_ACCESS_CONTROL=false`, §13.2), accounts only from the chat gate (`ENABLE_SIGNUP=false`, nobody is an Open WebUI admin), no Open WebUI API keys (`ENABLE_API_KEYS=false`; apps use `boxd` `/v1`), `ENABLE_FORWARD_USER_INFO_HEADERS=true`, no update banner or telemetry. Not available: image generation (no image model on the box) and admin-only Functions. Everyone else gets the locked-down Chat of §13.2.
+
+- **Web search** uses Open WebUI's keyless provider (the `ddgs` library, pinned to its Yahoo backend). It scrapes search engines, which often block it; in testing it worked intermittently. Reliable search needs a search API provider (e.g. Brave Search API, Tavily, or a SearXNG instance), configured by the operator: open question 8. Search queries leave the box.
+- **Tools and skills run Python on the box** (as the Open WebUI service user). Only Power users (§13.2) can add them. **Not done yet:** Open WebUI still runs as the same OS user as `boxd` (`box`), so a tool can read and change `boxd`'s data (`box.db`, traces, the device token) and reach box-manager's socket: in effect a Power user can make themselves a control-panel admin, and an admin can get root through the client's SSH account. The control panel warns about this on Settings → Groups. Planned fix (open question 12): run Open WebUI as its own OS user that can't read `boxd`'s data.
+
+**License** (checked for v0.14.0, 2026-12-09). BSD-3-Clause plus a branding clause: the "Open WebUI" name and logo must not be removed, changed or obscured, except for deployments under 50 users per 30 days or with an enterprise license. Selling boxes that include it is allowed. Our obligations:
+- Keep its branding visible; no rebranding, theming that hides it, or embedding that crops it (we link to it as its own page; `WEBUI_NAME` stays default).
+- Ship its `LICENSE`, `LICENSE_HISTORY`, `LICENSE_NOTICE` and third-party licenses in the bundle and show them on the control panel's About page.
+- Don't use its name to imply endorsement of our product.
+- **Re-check the license before every version bump**; if it changes for the worse, stay on the last acceptable version or switch chat apps (it only depends on the OpenAI-compatible API).
+
+**Later:** dictation/voice through `boxd` (`/v1/audio/*`, recorded as traces; today Open WebUI transcribes locally itself), a reranker through `boxd`, trimming unused packages from the bundle (e.g. Playwright, which the default web loader doesn't need).
+
+### 13.2 Assistants, groups and forms (milestone 8)
+
+The client's admin builds ready-made AI helpers for their employees **in the control panel** (never in Open WebUI) and decides who gets which. Employees log in and see only what their groups give them.
+
+**Groups** (Settings → Groups)
+- Name (plain ASCII, no commas, at most 64 characters: it travels in an HTTP header to Chat), optional description, members. A user can be in several groups. Accounts themselves are still made in Settings → Users.
+- Built-in **Power users**: the full Chat experience of §13.1 (Workspace models, knowledge, prompts, tools, skills, code interpreter, sharing…) and the plain default model `assistant`. It can't be renamed or deleted; its members can be changed. When a box is updated to milestone 8, **every existing user is put in it**, so nothing changes for anyone. A new admin joins it by default (also when promoted); a new user joins no group.
+- Everyone else gets the **locked-down Chat**: only the assistants shared with their groups, no Workspace, no code interpreter. Their own chat history, files in a chat, web search, voice, notes and memories stay on.
+- Control-panel **admins can always use every assistant and form**, so they can try what they build.
+- Reserved names: "Everyone" (Chat's placeholder, below) and "Admins".
+
+**Assistants** (admin page **Assistants**)
+- Fields: **name** (shown in Chat), **id** (lowercase letters, digits and dashes, e.g. `front-desk`; it becomes the model name; fixed after creation; can't be an alias or an installed model's name), **base model** (`assistant`, which follows the default chat model, or any installed chat model), **instructions** (system prompt, up to 20,000 characters), optional **welcome text** and up to **4 starter questions** (shown on a new chat), **groups**, **on/off**.
+- **Each assistant is its own model served by `boxd`**, like an alias. `boxd` adds the instructions to every request (as the first system message; merged into a system message the request already starts with) and sends it to the base model. So the instructions live only in `boxd`: Open WebUI never stores them, and every chat with an assistant is recorded as traces labelled with it (agent label `assistant:<id>`, so Training data shows *Open WebUI → model → assistant:front-desk*). Traces store the request as the model saw it, instructions included.
+- **Access is checked twice.** Open WebUI only lists a model for people it was shared with (sync, below). And `boxd` refuses a Chat request itself: Open WebUI forwards the person's email (`X-OpenWebUI-User-Email`), and `boxd` answers 403 unless that control-panel user is an admin or in one of the assistant's groups (or, for the plain chat aliases, in Power users). A Chat request without that header is refused for assistants and chat aliases. Other apps (API keys) may call assistants by name: an app key already has the whole API.
+- Off, or deleted: not served (404), gone from Chat and from My assistants. The Models page refuses to remove a model an assistant or form uses.
+- Assistants answer chat completions only (`/v1/completions` and `/v1/embeddings` → 400).
+
+**Forms** (admin page **Forms**)
+- Fields: name, id, short description, base model, instructions (system prompt), **fields** (up to 20: short text, long text, dropdown with options; each with a label, a key, required yes/no, help text), a **prompt template** with `{{key}}` placeholders (every placeholder must be a field; checked when saving), groups, on/off.
+- Employees open `http://<box>/forms/<id>`: our own page in the control panel, behind the `boxd` login. They fill it in and press **Run**; `boxd` checks access, fills the template (values inserted as typed), sends instructions + filled prompt to the base model and shows the answer with a copy button. The call is recorded as a trace of the built-in app **Forms** (agent label `form:<id>`). There is no form history in milestone 8: copy the answer.
+- Later: file-upload fields (with document extraction), streamed answers, a history of runs.
+
+**My assistants** (the control panel's home page, for everyone)
+- One card per assistant and form the person may use (admins see all, marked "admin preview" where they aren't in a group for it). An assistant card opens Chat in a new tab with that assistant selected (`http://<box>:3000/?models=<id>`; Open WebUI 0.14 reads `models`, falling back to `model`). A form card opens its page. Power users and admins also get the plain **Open Chat** card. Someone with nothing yet sees "Ask your admin to give you assistants."
+
+**Keeping Chat in line with the control panel** (Open WebUI sync)
+- The control panel is the **source of truth**. `boxd` keeps Open WebUI's groups, group members, group permissions, default models and model sharing equal to it, through a **hidden service admin** account in Open WebUI: `boxd` signs in over Open WebUI's private unix socket with the trusted headers and role `admin` (`box-service@box.invalid`). No person ever becomes an Open WebUI admin: the chat gate always sends role `user`, and control-panel accounts can't use the `.invalid` domain.
+- It runs at start, right after every change that matters (groups, members, users, roles, assistants), and every 10 minutes; failures retry with back-off, and Chat not running yet is normal.
+- What it sets: an Open WebUI group per control-panel group, plus "Admins" (the control-panel admins); members (people who have opened Chat at least once; others get their groups at their first visit); permissions (Power users: everything above; other groups: nothing added); each group's default model (Power users: `assistant`; other groups: their first assistant); a model entry for each chat alias and each assistant (name, welcome text, starter questions), shared read-only with the right groups ("Admins" always). Entries for deleted assistants and groups that aren't in the control panel are removed.
+- The chat gate also sends **`X-Box-User-Groups`** (`WEBUI_AUTH_TRUSTED_GROUPS_HEADER`): `Everyone` plus the person's groups. Open WebUI applies it at sign-in. "Everyone" is never a real group; it's there because an empty header would leave old memberships in place. A group change also reaches people who are already signed in to Chat, through the admin API (takes effect on their existing session).
+- Open WebUI settings (§13.1): `BYPASS_MODEL_ACCESS_CONTROL=false`; the default user permissions are the **strictest** level (Workspace off, code interpreter off, sharing extras off), because Open WebUI combines a person's permissions most-permissive-wins: groups can only add. The full set moved to the Power users group.
+
+**Switching people on one browser** (fixed 2026-12-09): when a second person logs in to the control panel on the same browser, Open WebUI's page still holds the first person's Chat session; it notices the mismatch and signs that session out. The chat gate now ends the `boxd` session on a Chat sign-out only when the Chat session belongs to the same person (it asks Open WebUI's session check, which answers "User mismatch" otherwise), so the second person stays logged in and gets their own Chat.
+
+**Decisions and their open questions** (defaults chosen 2026-12-09; see §18 Q9–Q11)
+- **Lockdown is a security boundary**, not just tidiness: that's why `boxd` checks access itself. Not covered: a determined user can still ask an assistant to repeat its instructions, so instructions must not hold secrets; locked-down users still see other users' and groups' names in Chat's sharing dialogs.
+- **Only the client's admin builds assistants and forms.** Templates pushed by the operator from the Command Center come later.
+- **Office network only.** Reaching assistants from home is out of scope (§7.7).
+
+**Later:** assistants with documents (knowledge/RAG: an Open WebUI knowledge collection shared the same way, or document search in `boxd`; the data model keeps a place for it, ARCHITECTURE §3.4, and it is untested), operator templates, form uploads and history, per-assistant model settings (temperature), usage stats per assistant.
+
+---
+
+## 14. Command Center
+
+### 14.1 What it does
+| Section | Contents |
+|---|---|
+| **Fleet** | Every box: online / offline / reporting off; release; hardware; default models; GPU/memory/disk; request volume; errors; tunnel + support-access status; alerts (offline > 1 h, disk > 90 %, GPU errors, engine down, install failed; failed update with milestone 7); box detail with charts |
+| **New box** | Wizard (§6.1), claim codes, per-machine instructions, live install progress, setup card/sticker PDF, unassigned machines |
+| **Catalog** | Model entries (source: Ollama tag or HF GGUF; size; min memory; context; license; plain-language copy); verification results per hardware type with benchmarks; publish/unpublish |
+| **Lab** | Lab boxes (one per hardware type at the operator's site) run verification jobs: pull, load, test prompts through the gateway, measure speed and memory |
+| **Releases** | Releases registered by CI; staged rollouts; pins; update windows; failures |
+| **Clients** | Client records, their boxes, notes, feature flags, support-access status and last support session |
+| **Settings** | Operator accounts with TOTP 2FA; generic USB enrollment key; Tailscale status (credentials are server config); DNS credentials (later) |
+
+### 14.2 What it does not do
+- See chats (Open WebUI's or anyone's), traces, prompts, or documents.
+- Run commands on boxes.
+- Install unsigned software.
+- Replace SSH: hands-on work is the operator or their AI agent over Tailscale with the client-granted key.
+
+### 14.3 Hosting
+One VPS, Docker Compose: FastAPI API + React static + Postgres + Caddy (TLS). Daily Postgres backups.
+
+---
+
+## 15. Security summary
+- No inbound ports on client networks; SSH only on LAN + Tailscale; firewall default deny.
+- `boxd` (network-facing) runs unprivileged; `box-manager` (root) accepts only an allow-list of actions over a local socket.
+- Open WebUI listens on localhost only and trusts identity headers only from the chat gate, which strips client-supplied ones. It has no direct model access (Ollama connection off; models only via `boxd` with its own revocable key).
+- Employees get only the assistants and forms their groups allow: Open WebUI shares models per group, and `boxd` checks every Chat request and form run again itself (§13.2). Nobody is an Open WebUI admin; `boxd`'s hidden service admin is reachable only over the private socket.
+- Claim codes single-use, expiring, rate-limited; unassigned (USB) machines need the assign code from their screen. Tailscale keys single-use. Login attempts (control panel and CC) limited per email+address, per address and per email. Wi-Fi password deleted from the CC after setup.
+- Device tokens hashed and revocable. App API keys hashed and revocable.
+- Signed release manifests + SHA-256 per file; signing key never on the CC.
+- Client temp password must change on first login.
+- Operator access only with the client-granted SSH key; client can revoke it or disconnect the tunnel; all support sessions logged and visible to the client.
+- Traces stay on the box; export only by the client.
+
+---
+
+## 16. Development & testing
+Most of the system can be built and tested on one laptop (the operator's dev machine is ARM64 Linux):
+- **Dev mode:** `boxd --dev` reads `./dev/<box>.toml`, keeps all data in `./dev/<box>/`, uses a stub instead of `box-manager` (logs admin actions), talks to a local Ollama and a local CC. Nothing touches the host system.
+- **Fake fleet:** several `boxd --dev` instances on different ports sharing one Ollama.
+- **CC locally:** `cc-api serve --dev` (SQLite in `./dev/cc/`), optionally Postgres from `deploy/dev.yml`, + Vite dev server. `dev/fake-install.py` plays `box-manager`'s enroll + install progress until milestone 6.
+- **Small CPU model** (e.g. `qwen2.5:0.5b`) plus a small embedding model (e.g. `all-minilm`); gateway tests also run against a fake engine, so CI needs no Ollama.
+- **Open WebUI locally:** `uv run build/bundle.py open-webui` builds the bundle into `build/out/`; `dev/run-open-webui.sh` runs it with the env file `boxd` generates for the dev box.
+- **Updater:** tested against a temp directory and locally served fake releases signed with a dev key, including a deliberately broken release to test rollback.
+- **Installer:** tested in a throwaway Ubuntu container (Podman), never on the host.
+- **Real hardware later:** a rented cloud NVIDIA GPU server for driver/CUDA paths; the first real machine before the first client; lab boxes for benchmarks; a Mac for the macOS layer.
+
+---
+
+## 17. Build plan
+
+1. **Skeleton:** uv workspace, `shared`, `boxd` serving the `box-ui` Vite app, CI lint/test, bundle build script.
+2. **Gateway:** apps + API keys, aliases, Ollama proxy with streaming, model policy → an external app can chat through `boxd`.
+3. **Control panel + Chat:** first run/login, Models (catalog file + Ollama library, install/default/remove), API page, Settings basics (users, model policy, box info); Open WebUI connected (chat gate with SSO, built-in app + key, generated locked config, dev runner, bundle builder).
+4. **Traces:** recorder, session grouping, Training data page, feedback, export.
+5. **Command Center + provisioning backend:** operators, clients, boxes, New box wizard, claim codes, enroll, config sync, heartbeats, Fleet.
+6. **`box-manager` install (Linux):** install chain, admin action socket, Tailscale, SSH accounts + support key, Wi-Fi, always-on settings, status screen, `boxctl`.
+7. **Updates:** signed bundles from CI (`boxd`, `box-manager`, `open-webui`), check-in, swap/health/rollback, releases + rollouts UI, What's new.
+8. **Assistants + employee lockdown** (§13.2): groups, assistants as `boxd` models with access checks, Open WebUI sync (hidden admin, strict defaults, groups header, Power users), My assistants, forms.
+9. **Catalog & lab; Ubuntu USB; NVIDIA, AMD, DGX Spark paths.**
+10. **macOS platform layer.**
+11. **HTTPS names.**
+
+**Later:** dictation (whisper.cpp), TTS, embeddings/document search, vLLM option, fleet MCP for AI agents, backups, Wi-Fi hotspot, find-my-box page, fine-tune service + evaluation, client remote access, mutual TLS.
+
+### Repo layout
+```
+/packages/shared         Pydantic models shared by box and CC
+/packages/boxd           box service (gateway, UI backend, traces, sync)
+/packages/box-manager    installer, updater, admin actions, boxctl
+/packages/cc-api         Command Center API
+/web/box-ui              client control panel
+/web/cc-web              Command Center web app
+/installer/get.sh        bootstrap script
+/installer/ubuntu-usb    autoinstall config + ISO build
+/build                   per-platform bundle builder (+ pinned Open WebUI lock)
+/packages/shared/…/catalog.yaml   seed catalog (YAML; box and CC both read it)
+/deploy                  docker-compose (CC prod + dev)
+/docs                    SPEC.md, ARCHITECTURE.md
+```
+
+---
+
+## 18. Open questions
+1. **First target hardware** for testing milestones 2–6.
+2. **Domain name** for `get.<domain>`, `boxes.<domain>`, and the CC.
+3. **Release storage:** public GitHub releases repo or S3/R2.
+4. **Tailscale vs Headscale:** recommended Tailscale first; design keeps it swappable.
+5. Mac: confirm Ollama Metal access as a LaunchDaemon; if not, the hidden auto-login user fallback.
+6. Open WebUI: bundle size per platform (CUDA boxes don't change it: no PyTorch), and which upstream packages can be trimmed safely.
+7. Legal review of the Open WebUI license terms before the first sale.
+8. Web search provider for Chat: keep the keyless scraper, or an API provider (Brave Search API, Tavily) / a SearXNG instance, set per box by the operator.
+9. Assistants lockdown: a security boundary (default, so `boxd` checks access itself) or only a simpler screen for employees? (§13.2)
+10. Who builds assistants and forms: the client's admin only (default), or also operator templates pushed from the Command Center (later)?
+11. Employees reaching their assistants from outside the office: out of scope for now (default).
+12. Open WebUI's own OS user (§13.1): until then, Power users with Chat tools can run code as `boxd`'s user. Do it before the first client (recommended), or turn tools off for Power users?
+13. Operator SSH keys come from the CC (§12.3): pin their fingerprints at install time, or sign them with the release key (milestone 7)?
+14. Deleted control-panel users keep their Open WebUI account and chats; someone later given the same email gets them. Delete the Chat account with the user, or keep chats for the business?
