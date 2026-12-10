@@ -7,7 +7,7 @@ Every change here needs a matching Alembic migration in ``db/migrations/versions
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, LargeBinary, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -160,3 +160,40 @@ class UsageDaily(Base):
     user_id: Mapped[int] = mapped_column(primary_key=True)
     calls: Mapped[int] = mapped_column(default=0)
     errors: Mapped[int] = mapped_column(default=0)
+
+
+class Addon(Base):
+    """An installed add-on (SPEC §19.2). box-manager registers it (``boxd addons``); the
+    add-on gate serves it on ``port`` and forwards to ``upstream_port`` on 127.0.0.1."""
+
+    __tablename__ = "addons"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    name: Mapped[str] = mapped_column(String(60))
+    version: Mapped[str] = mapped_column(String(48))
+    summary: Mapped[str] = mapped_column(String(200), default="")
+    icon: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    icon_type: Mapped[str | None] = mapped_column(String(20), default=None)
+    port: Mapped[int | None] = mapped_column(unique=True, default=None)  # None: no tile
+    upstream_port: Mapped[int | None] = mapped_column(default=None)
+    open_service: Mapped[str | None] = mapped_column(String(30), default=None)
+    app_id: Mapped[int | None] = mapped_column(
+        ForeignKey("apps.id", ondelete="SET NULL"), default=None
+    )
+    source: Mapped[str] = mapped_column(String(8))  # cc | local
+    status: Mapped[str] = mapped_column(String(16), default="installing")
+    status_message: Mapped[str] = mapped_column(String(500), default="")
+    enabled: Mapped[bool] = mapped_column(default=True)  # turned off in the control panel
+    installed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AddonGroup(Base):
+    __tablename__ = "addon_groups"
+
+    addon_id: Mapped[str] = mapped_column(
+        ForeignKey("addons.id", ondelete="CASCADE"), primary_key=True
+    )
+    group_id: Mapped[int] = mapped_column(
+        ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True
+    )

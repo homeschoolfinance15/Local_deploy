@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, chatUrl, onUnauthorized, type BoxInfo, type Flags, type Me, type WhatsNew as WhatsNewInfo } from "./api";
+import { ApiError, addonUrl, api, chatUrl, onUnauthorized, type BoxInfo, type Flags, type Me, type WhatsNew as WhatsNewInfo } from "./api";
 import { About } from "./pages/About";
+import { Addons } from "./pages/Addons";
 import { ApiPage } from "./pages/Api";
 import { Assistants } from "./pages/Assistants";
 import { ChangePassword } from "./pages/ChangePassword";
@@ -14,8 +15,9 @@ import { ErrorBoundary, Link, errorText, navigate, useLocation } from "./ui";
 
 type Page = { path: string; label: string; adminOnly?: boolean; flag?: keyof Flags };
 const PAGES: Page[] = [
-  { path: "/", label: "My assistants" },
+  { path: "/", label: "Home" },
   { path: "/assistants", label: "Assistants", adminOnly: true },
+  { path: "/addons", label: "Add-ons", adminOnly: true },
   { path: "/models", label: "Models", adminOnly: true },
   { path: "/api", label: "API" },
   { path: "/training", label: "Training data", adminOnly: true, flag: "training_data" },
@@ -58,13 +60,24 @@ export function App() {
     if (me && !me.must_change_password && location.pathname === "/login") navigate("/", true);
   }, [me, location.pathname]);
 
-  // Where to go once logged in with a real password: back to Chat if it sent us here.
+  // Where to go once logged in with a real password: back to Chat or the add-on that sent
+  // us here (``next=chat`` / ``next=addon:<id>``; only ports this box lists for the person).
   const afterLogin = useCallback(
     (user: Me) => {
       setMe(user);
       if (user.must_change_password) return; // ChangePassword shows next
       const next = new URL(window.location.href).searchParams.get("next");
-      if (next === "chat" && info) window.location.href = chatUrl(info);
+      if (next?.startsWith("addon:")) {
+        const id = next.slice("addon:".length);
+        api.my().then(
+          (my) => {
+            const tile = my.addons.find((a) => a.id === id);
+            if (tile) window.location.href = addonUrl(tile.port);
+            else navigate("/", true);
+          },
+          () => navigate("/", true),
+        );
+      } else if (next === "chat" && info) window.location.href = chatUrl(info);
       // A session that ran out shows the login on the page you were on: stay there.
       else if (window.location.pathname === "/login" || next) navigate("/", true);
     },
@@ -96,6 +109,7 @@ export function App() {
   else if (!page) content = <NotFound />;
   else if (path === "/") content = <Home info={info} me={me} />;
   else if (path === "/assistants") content = <Assistants info={info} />;
+  else if (path === "/addons") content = <Addons />;
   else if (path === "/models") content = <Models />;
   else if (path === "/api") content = <ApiPage isAdmin={isAdmin} />;
   else if (path === "/settings") content = <Settings me={me} />;

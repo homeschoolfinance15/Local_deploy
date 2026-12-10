@@ -395,16 +395,17 @@ Client Settings → **Share health info** off → heartbeats stop; the CC shows 
 | Page | Contents |
 |---|---|
 | First run | Log in with temp password → set new password → welcome |
-| Home: My assistants | Everyone lands here: cards for the assistants their groups give them (§13.2) |
+| Home | Everyone lands here: cards for the assistants their groups give them (§13.2) and tiles for the add-ons shared with them (§19.2) |
 | Open Chat | Button/link to Chat (Open WebUI, §13.1) at `http://<box-name>.local:3000`, already logged in |
 | Models | Catalog by category with plain-language cards (good for, speed, quality, memory, context in pages, languages, license); fits / tight / won't fit for this box; install with progress; set default; remove; Add model (Ollama / Hugging Face / upload); memory bar |
 | API | Base URL; **Connect an app** (preset or Other → named key); copy buttons; examples (curl, Python, JS); optional headers; feedback API |
 | Training data | §9.4 |
 | Assistants | Admin page to build them and choose which groups get them (§13.2) |
+| Add-ons | Admin page: every add-on on the box, its status, where it came from, who can use it, logs, restart, turn off/on (§19.2) |
 | Settings | Users (admin / user roles); **Groups** (§13.2); **Access** (§7.2: support access, tunnel, SSH password + connection details, sessions log); Share health info; trace recording + retention per app; model policy; Wi-Fi; box info (name, version, hardware) |
 | What's new | Release notes after updates |
 
-Roles: **admin** (everything) and **user** (My assistants, Open Chat, API docs). What a user gets in Chat depends on their groups (§13.2). Feature flags from the CC can show/hide features.
+Roles: **admin** (everything) and **user** (Home, Open Chat, API docs). What a user gets in Chat depends on their groups (§13.2). Feature flags from the CC can show/hide features.
 
 ### 13.1 Chat: Open WebUI
 Chat is **[Open WebUI](https://github.com/open-webui/open-webui)**, run as its own service instead of a chat screen we build. It gives clients a mature chat app: history, search, file upload and document chat (RAG), knowledge collections, tools, and agent features.
@@ -462,7 +463,7 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 - Fields: **name** (shown in Chat), **id** (lowercase letters, digits and dashes, e.g. `front-desk`; it becomes the model name; fixed after creation; can't be an alias or an installed model's name), **base model** (`assistant`, which follows the default chat model, or any installed chat model), **instructions** (system prompt, up to 20,000 characters), optional **welcome text** and up to **4 starter questions** (shown on a new chat), **groups**, **on/off**, optional **model settings**: temperature (0–2), Top P and the longest answer (tokens); blank = the model's default.
 - **Each assistant is its own model served by `boxd`**, like an alias. `boxd` adds the instructions to every request (as the first system message; merged into a system message the request already starts with), puts in its model settings (they replace what the request sends: the admin decides, not the app or the person in Chat) and sends it to the base model. So the instructions live only in `boxd`: Open WebUI never stores them, and every chat with an assistant is recorded as traces labelled with it (agent label `assistant:<id>`, so Training data shows *Open WebUI → model → assistant:front-desk*). Traces store the request as the model saw it, instructions included.
 - **Access is checked twice.** Open WebUI only lists a model for people it was shared with (sync, below). And `boxd` refuses a Chat request itself: Open WebUI forwards the person's email (`X-OpenWebUI-User-Email`), and `boxd` answers 403 unless that control-panel user is an admin or in one of the assistant's groups (or, for the plain chat aliases, in Power users). A Chat request without that header is refused for assistants and chat aliases. Other apps (API keys) may call assistants by name: an app key already has the whole API.
-- Off, or deleted: not served (404), gone from Chat and from My assistants. The Models page refuses to remove a model an assistant uses.
+- Off, or deleted: not served (404), gone from Chat and from Home. The Models page refuses to remove a model an assistant uses.
 - Assistants answer chat completions only (`/v1/completions` and `/v1/embeddings` → 400).
 
 **Documents** (assistants that answer from the office's own files: price lists, procedures, policies; added 2026-12-09)
@@ -479,8 +480,8 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 - Per assistant, the last 30 days: answers, errors, **how many different people** used it, a bar per day, and when it was last used. Totals only: no names, so it's a picture of what's useful, not a way to watch people (the Training data page already shows who asked what, when recording is on).
 - Counted by `boxd` for every call, whether or not the app records traces; Chat's background tasks (titles, tags) and refused calls don't count. Calls from apps (API keys) count as answers but not as people. Kept 400 days; deleting an assistant deletes its numbers.
 
-**My assistants** (the control panel's home page, for everyone)
-- One card per assistant the person may use (admins see all, marked "admin preview" where they aren't in a group for it). An assistant card opens Chat in a new tab with that assistant selected (`http://<box>:3000/?models=<id>`; Open WebUI 0.14 reads `models`, falling back to `model`). Power users and admins also get the plain **Open Chat** card. Someone with nothing yet sees "Ask your admin to give you assistants."
+**Home** (the control panel's home page, for everyone; called "My assistants" until add-ons arrived)
+- One card per assistant the person may use (admins see all, marked "admin preview" where they aren't in a group for it). An assistant card opens Chat in a new tab with that assistant selected (`http://<box>:3000/?models=<id>`; Open WebUI 0.14 reads `models`, falling back to `model`). Power users and admins also get the plain **Open Chat** card, and everyone gets a tile per add-on shared with them (§19.2). Someone with nothing yet sees "Ask your admin to give you assistants or apps."
 
 **Keeping Chat in line with the control panel** (Open WebUI sync)
 - The control panel is the **source of truth**. `boxd` keeps Open WebUI's groups, group members, group permissions, default models and model sharing equal to it, through a **hidden service admin** account in Open WebUI: `boxd` signs in over Open WebUI's private unix socket with the trusted headers and role `admin` (`box-service@box.invalid`). Only control-panel admins are Open WebUI admins (§13.1): the chat gate sends their role, the sync sets it on open sessions, and control-panel accounts can't use the `.invalid` domain.
@@ -621,3 +622,13 @@ An **add-on** is any app a developer packages for boxes: a web app, a database, 
 **Safe unpack** (box and checks): only regular files and folders; no absolute paths, `..`, links or special files; the first file must be `addon.toml`; at most 5,000 files; unpacked at most 4 times the package and free disk minus 2 GB. A refused package leaves nothing behind.
 
 **The tool** (`build/addon.py`): `check <folder|package> [--pubkey KEY]` validates (and checks the checksum and seal next to a package); `pack <folder> [--images] [--out DIR]` writes the package and its `.sha256` (with `--images` it runs `podman build` for `build:` services, tagged `localhost/rd-<id>-<service>:<version>`, and `podman pull` for `image:` ones, then saves them all); `sign <pkg>.sha256 [--key-file KEY]` writes the seal (key from the file or `RELEASE_SIGNING_KEY`, as `build/sign.py`).
+
+### 19.2 On the box: registry, door, tiles (built 2026-12-10)
+
+- **What the box knows.** Each installed add-on has a row in `boxd`: name, version, summary, icon, status (installing, updating, running, failed, stopped, with a message), **source** (`cc`: installed by the Command Center; `local`: installed on the box over SSH), whether an admin turned it off, and who may use it. box-manager (which runs the containers) keeps it up to date; nothing else installs or removes add-ons.
+- **Its door.** An add-on with an `open` service gets **its own port** from 3001-3099, assigned at install and kept for updates (Chat stays on 3000). The box's gate listens on the whole range: people open `http://<box>:<port>/`. The gate is the same one Chat has: it asks for the box login first (and comes back to the add-on after it), checks the person may use the add-on, removes any identity headers a browser sent and adds the box's own: **`X-Box-User-Email`, `X-Box-User-Name`, `X-Box-User-Role`** (`admin` or `user`) and **`X-Box-User-Groups`** (`Everyone`, their groups, and `Admins` for admins). The add-on never sees the box's login cookie. A port with no add-on shows "no app here"; a stopped, failed or turned-off add-on shows "isn't running" (the page retries).
+- **Who sees it.** By default **admins only**, until an admin picks groups on the Add-ons page (as for assistants). An install from the Command Center may name groups; it sets them only on the first install, and names the box doesn't have are ignored and reported.
+- **Its AI key.** With `ai = true`, each add-on gets its own key to the box AI (an app on the API page, labelled with the add-on's name, that can't be renamed or switched off there). Its calls are recorded under that name in Training data.
+- **Control panel.** **Home** shows a tile per add-on the person may open (icon, name, summary; greyed out while it isn't running; admins see the rest marked "admin preview"). The admins' **Add-ons** page lists every add-on with version, status (and each container's state), where it came from (Command Center or installed on the box), who can use it, **Open**, **Logs** (the last 200 lines of each service), **Restart** and **Turn off / on** (turning off stops it and removes its tile; data stays). Add-ons from the Command Center say "Managed by your Command Center"; local ones show how to remove them over SSH (`sudo boxctl addon remove <id>`).
+- **The Command Center** gets each add-on's id, version and status in the heartbeat (while health sharing is on).
+- **Known limit until HTTPS names** (§7.6): the box, Chat and add-ons share one host name, and browsers share cookies across ports, so an add-on's own page scripts could set cookies for the box's host. Only install add-ons you trust (Command Center installs must be sealed with your release key, §19.1).

@@ -379,7 +379,11 @@ async def test_my_assistants(box, admin, setup):
     assert mine["assistants"][0]["preview"] is False
     assert mine["plain_chat"] is False
 
-    assert (await ivy.get("/api/ui/my")).json() == {"assistants": [], "plain_chat": False}
+    assert (await ivy.get("/api/ui/my")).json() == {
+        "assistants": [],
+        "plain_chat": False,
+        "addons": [],
+    }
 
     mine = (await admin.get("/api/ui/my")).json()
     assert [(a["slug"], a["preview"]) for a in mine["assistants"]] == [("front-desk", True)]

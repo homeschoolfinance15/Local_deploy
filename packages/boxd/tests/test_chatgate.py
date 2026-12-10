@@ -706,4 +706,4 @@ def test_launcher_listens_where_the_env_file_says(tmp_path, socket_mode):
             "*",
         ]
     else:
-        assert out[-4:] == ["--host", "127.0.0.1", "--port", "3001"]
+        assert out[-4:] == ["--host", "127.0.0.1", "--port", "3100"]

@@ -14,6 +14,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from boxd.appgate.core import EMAIL_HEADER, GROUPS_HEADER, NAME_HEADER, ROLE_HEADER
 from boxd.auth.api_keys import OPEN_WEBUI_PRESET, create_app, hash_key, rotate_key
 from boxd.db.kv import get_setting, set_setting
 from boxd.db.tables import App
@@ -23,11 +24,6 @@ from remote_deploy_shared import CATEGORY_ALIASES, Category
 APP_NAME = "Open WebUI"
 OPEN_WEBUI_VERSION = "0.14.0"  # must match build/open-webui/VERSION
 
-# Identity headers the chat gate sets (and strips from clients).
-EMAIL_HEADER = "X-Box-User-Email"
-NAME_HEADER = "X-Box-User-Name"
-ROLE_HEADER = "X-Box-User-Role"
-GROUPS_HEADER = "X-Box-User-Groups"
 # AF_UNIX socket paths hold at most 107 bytes (108 with the final NUL) on Linux; a longer
 # one makes Open WebUI fail to start.
 MAX_SOCKET_PATH = 107

@@ -10,6 +10,7 @@ from boxd.engines.base import EngineError
 from boxd.sync.state import current_config, effective_flags
 from boxd.ui import (
     access_routes,
+    addons_routes,
     apps_routes,
     assistants_routes,
     auth_routes,
@@ -51,6 +52,8 @@ api.include_router(groups_routes.router)
 api.include_router(assistants_routes.admin)
 api.include_router(assistants_routes.users)
 api.include_router(whats_new_routes.router)
+api.include_router(addons_routes.admin)
+api.include_router(addons_routes.users)
 
 
 health = APIRouter()

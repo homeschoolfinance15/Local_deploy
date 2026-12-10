@@ -23,7 +23,9 @@ OPEN_WEBUI_PRESET = "open-webui"
 # Forms (milestone 8, removed 2026-12-09) recorded their runs under this built-in app. Boxes
 # that had it keep it, so those traces stay labelled; its key is never accepted.
 FORMS_PRESET = "forms"
-BUILTIN_PRESETS = {OPEN_WEBUI_PRESET, FORMS_PRESET}
+# Each add-on's key (SPEC §19.2): created and deleted with the add-on (boxd.addons).
+ADDON_PRESET = "addon"
+BUILTIN_PRESETS = {OPEN_WEBUI_PRESET, FORMS_PRESET, ADDON_PRESET}
 
 
 def generate_key() -> str:

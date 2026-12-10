@@ -55,6 +55,11 @@ from remote_deploy_shared.manager import (
     METHOD_NOT_FOUND,
     METHODS,
     PARSE_ERROR,
+    AddonLogs,
+    AddonLogsRequest,
+    AddonRef,
+    AddonSetEnabled,
+    AddonsStatus,
     ComponentState,
     ComponentStatus,
     ManagerStatus,
@@ -73,6 +78,7 @@ log = logging.getLogger("box_manager")
 CHECKIN_INTERVAL = 15 * 60
 REVOKED_INTERVAL = 30 * 60
 HEALTH_INTERVAL = 60
+NO_ADDONS = "This box-manager version can't run add-ons yet: update the box."
 SOON = 5.0  # check in again right after an update attempt, to report it
 SERVICES = ("ollama.service", "boxd.service", "open-webui.service")
 
@@ -211,6 +217,20 @@ class Manager:
             self._loop.call_soon_threadsafe(self._wake.set)
         return Ok(message="Checking in now; the release the Command Center wants (if newer) "
                           "is applied outside the update window.")  # fmt: skip
+
+    # ── add-ons (SPEC §19.2; the runtime arrives with the next step) ────────────
+
+    def addons_status(self) -> AddonsStatus:
+        return AddonsStatus()
+
+    def addon_logs(self, p: AddonLogsRequest) -> AddonLogs:
+        raise CommandError(["add-ons"], 1, NO_ADDONS)
+
+    def addon_restart(self, p: AddonRef) -> Ok:
+        raise CommandError(["add-ons"], 1, NO_ADDONS)
+
+    def addon_set_enabled(self, p: AddonSetEnabled) -> Ok:
+        raise CommandError(["add-ons"], 1, NO_ADDONS)
 
     # ── socket ───────────────────────────────────────────────────────────────
 

@@ -831,3 +831,37 @@ legend {
 section > h3:not(:first-child) {
   margin-top: 1.5rem;
 }
+
+/* ── Add-ons (SPEC §19.2) ───────────────────────────────────────────────── */
+td.nowrap {
+  white-space: nowrap;
+}
+.addon-name {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+}
+img.addon-icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  object-fit: contain;
+  border-radius: 8px;
+  flex: none;
+}
+img.addon-icon.small {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.addon-card.off {
+  opacity: 0.65;
+}
+pre.logs {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.8rem;
+  background: var(--panel);
+  padding: 0.75rem;
+  border-radius: 8px;
+  max-height: 28rem;
+  overflow-y: auto;
+}

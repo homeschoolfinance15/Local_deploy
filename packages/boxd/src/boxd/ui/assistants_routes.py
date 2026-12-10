@@ -20,6 +20,7 @@ from boxd.chatgate.owui_sync import OpenWebUIError
 from boxd.db.tables import Assistant, User
 from boxd.engines.base import EngineError
 from boxd.models.aliases import list_aliases
+from boxd.ui.addons_routes import my_addons
 from boxd.ui.deps import current_user, db_session, require_admin, resync_chat
 from remote_deploy_shared import CATEGORY_CAPABILITY, Category
 
@@ -186,4 +187,8 @@ async def my_assistants(
             out_assistants.append(
                 {"slug": a.slug, "name": a.name, "welcome": a.welcome, "preview": preview}
             )
-    return {"assistants": out_assistants, "plain_chat": v.may_use_plain_chat()}
+    return {
+        "assistants": out_assistants,
+        "plain_chat": v.may_use_plain_chat(),
+        "addons": await my_addons(session, user),
+    }

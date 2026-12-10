@@ -46,9 +46,37 @@ export type Assistant = AssistantInput & { id: number; created_at: string; updat
 export type Collection = { id: string; name: string; description: string; owner: string | null; files: number | null };
 export type Collections = { collections: Collection[]; error: string | null };
 export type BaseModels = { models: { name: string; label: string }[]; error: string | null };
+/** An add-on this person may open (SPEC §19.2): a tile on Home, opened on its own port. */
+export type AddonTile = {
+  id: string;
+  name: string;
+  summary: string;
+  port: number;
+  has_icon: boolean;
+  running: boolean;
+  preview: boolean;
+};
 export type MyItems = {
   assistants: { slug: string; name: string; welcome: string; preview: boolean }[];
   plain_chat: boolean;
+  addons: AddonTile[];
+};
+/** An installed add-on, for the admins' Add-ons page. */
+export type Addon = {
+  id: string;
+  name: string;
+  version: string;
+  summary: string;
+  has_icon: boolean;
+  port: number | null;
+  source: "cc" | "local";
+  status: "installing" | "updating" | "running" | "failed" | "stopped";
+  status_message: string;
+  enabled: boolean;
+  group_ids: number[];
+  services: Record<string, string>;
+  installed_at: string;
+  updated_at: string;
 };
 
 export type AppRow = {
@@ -437,6 +465,14 @@ export const api = {
   deleteAssistant: (id: number) => del<{ deleted: string }>(`/api/ui/assistants/${id}`),
 
   my: () => get<MyItems>("/api/ui/my"),
+
+  addons: () => get<Addon[]>("/api/ui/addons"),
+  setAddonGroups: (id: string, group_ids: number[]) => put<Addon>(`/api/ui/addons/${id}/groups`, { group_ids }),
+  addonLogs: (id: string, lines = 200) =>
+    get<{ services: Record<string, string> }>(`/api/ui/addons/${id}/logs?lines=${lines}`),
+  restartAddon: (id: string) => post<{ ok: boolean; message: string }>(`/api/ui/addons/${id}/restart`),
+  setAddonEnabled: (id: string, on: boolean) =>
+    put<{ ok: boolean; message: string }>(`/api/ui/addons/${id}/enabled`, { on }),
   resetPassword: (id: number) =>
     post<{ user: User; temp_password: string }>(`/api/ui/users/${id}/reset-password`),
   deleteUser: (id: number) => del<{ deleted: string }>(`/api/ui/users/${id}`),
@@ -461,4 +497,13 @@ export const api = {
 export function chatUrl(info: BoxInfo, model?: string): string {
   const base = `${window.location.protocol}//${window.location.hostname}:${info.chat_port}/`;
   return model ? `${base}?models=${encodeURIComponent(model)}` : base;
+}
+
+/** An add-on opens on its own port of the box, behind the box login (SPEC §19.2). */
+export function addonUrl(port: number): string {
+  return `${window.location.protocol}//${window.location.hostname}:${port}/`;
+}
+
+export function addonIconUrl(id: string): string {
+  return `/api/ui/addons/${encodeURIComponent(id)}/icon`;
 }

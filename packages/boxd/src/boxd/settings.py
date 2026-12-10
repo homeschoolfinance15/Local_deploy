@@ -10,6 +10,7 @@ import tomllib
 from pathlib import Path
 from typing import Literal
 
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 if sys.platform == "darwin":
@@ -43,7 +44,36 @@ class Settings(BaseSettings):
     chat_port: int = 3000
     open_webui_socket: bool = True
     open_webui_host: str = "127.0.0.1"
-    open_webui_port: int = 3001
+    open_webui_port: int = 3100  # outside the add-on ports
+    # Add-ons (SPEC §19.2): the add-on gate listens on every port of this range ("A-B"),
+    # one per add-on, assigned at install. "" = no add-on gate.
+    addon_ports: str = "3001-3099"
+
+    @field_validator("addon_ports")
+    @classmethod
+    def _addon_ports(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            return v
+        low, sep, high = v.partition("-")
+        if not (sep and low.isdigit() and high.isdigit()):
+            raise ValueError("addon_ports must look like 3001-3099")
+        if not 1024 <= int(low) <= int(high) < 65536 or int(high) - int(low) >= 1000:
+            raise ValueError("addon_ports: 1024-65535, at most 1000 ports")
+        return f"{int(low)}-{int(high)}"
+
+    @model_validator(mode="after")
+    def _ports_apart(self) -> "Settings":
+        if {self.port, self.chat_port} & set(self.addon_port_range):
+            raise ValueError("addon_ports must not include port or chat_port")
+        return self
+
+    @property
+    def addon_port_range(self) -> range:
+        if not self.addon_ports:
+            return range(0)
+        low, _, high = self.addon_ports.partition("-")
+        return range(int(low), int(high) + 1)
 
     @property
     def box_db_path(self) -> Path:

@@ -7,6 +7,11 @@
     boxd aliases list | aliases set ALIAS MODEL [--category chat]
     boxd policy [default_only|any_installed]
     boxd selftest     (box-manager's install check: one chat through the running gateway)
+    boxd addons register --id ID --name N --version V --source cc|local [--summary S]
+                [--icon FILE] [--open-service SVC --upstream-port P] [--no-ai]
+                [--groups "A,B"] [--rotate-key]          → JSON {port, api_key, unknown_groups}
+    boxd addons set-status ID installing|updating|running|failed|stopped [--message M]
+    boxd addons unregister ID | addons list
 
 ``--dev`` reads ./dev/box1.toml (``--dev=box2`` → ./dev/box2.toml). Without --dev/--config,
 the installed settings file is used if present, else defaults.
@@ -51,16 +56,18 @@ def serve(settings: Settings) -> None:
 
 
 async def _serve(settings: Settings) -> None:
-    """Run the main server (UI, API, gateway) and the chat gate in one process.
+    """Run the main server (UI, API, gateway), the chat gate and the add-on gate (every
+    port of ``addon_ports``) in one process.
 
-    Both share one app state (database, engine). Signals are handled here, not by each
-    uvicorn server, so Ctrl-C / SIGTERM stops both cleanly.
+    They share one app state (database, engine). Signals are handled here, not by each
+    uvicorn server, so Ctrl-C / SIGTERM stops them all cleanly.
     """
     import signal
     from contextlib import contextmanager
 
     import uvicorn
 
+    from boxd.appgate.addons import bind_addon_ports, create_addon_gate
     from boxd.chatgate.proxy import create_chat_gate
     from boxd.main import create_app as create_fastapi_app
 
@@ -87,6 +94,21 @@ async def _serve(settings: Settings) -> None:
         ),
     ]
 
+    tasks = [asyncio.create_task(servers[0].serve()), asyncio.create_task(servers[1].serve())]
+    addon_sockets = bind_addon_ports(settings.host, settings.addon_port_range)
+    if addon_sockets:
+        servers.append(
+            Server(
+                uvicorn.Config(
+                    create_addon_gate(main_app), ws="websockets-sansio", proxy_headers=False
+                )
+            )
+        )
+        tasks.append(asyncio.create_task(servers[2].serve(sockets=addon_sockets)))
+        logging.getLogger("boxd").info(
+            "add-on gate on %d ports (%s)", len(addon_sockets), settings.addon_ports
+        )
+
     def stop() -> None:
         for s in servers:
             s.should_exit = True
@@ -94,12 +116,12 @@ async def _serve(settings: Settings) -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop)
-    main_task = asyncio.create_task(servers[0].serve())
-    gate_task = asyncio.create_task(servers[1].serve())
-    await asyncio.wait([main_task, gate_task], return_when=asyncio.FIRST_COMPLETED)
-    stop()  # one server failed to start (port in use…) or exited: stop the other
-    await asyncio.gather(main_task, gate_task, return_exceptions=True)
-    if main_task.exception() or gate_task.exception():
+    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    stop()  # one server failed to start (port in use…) or exited: stop the others
+    await asyncio.gather(*tasks, return_exceptions=True)
+    for sock in addon_sockets:
+        sock.close()
+    if any(t.exception() for t in tasks):
         raise SystemExit(1)
 
 
@@ -183,6 +205,8 @@ async def run_db_command(settings: Settings, args: argparse.Namespace) -> int:
                         return 1
                     finally:
                         await engine.aclose()
+                case ("addons", _):
+                    return await _addons_command(s, settings, args)
                 case ("selftest", _):
                     return await _selftest(s, settings)
                 case ("policy", _):
@@ -192,6 +216,53 @@ async def run_db_command(settings: Settings, args: argparse.Namespace) -> int:
                     print((await get_policy(s)).value)
     finally:
         await db.dispose()
+    return 0
+
+
+async def _addons_command(s, settings: Settings, args: argparse.Namespace) -> int:
+    """box-manager keeps the add-on registry up to date with these (SPEC §19.2)."""
+    import json
+
+    from boxd.addons import registry
+    from remote_deploy_shared.addons import ICON_TYPES, AddonError, check_icon
+
+    try:
+        match args.action:
+            case "register":
+                icon = icon_type = None
+                if args.icon:
+                    icon = args.icon.read_bytes()[: 1 << 20]
+                    check_icon(icon, args.icon.name)
+                    icon_type = ICON_TYPES[args.icon.suffix.lower()]
+                info = registry.AddonInfo(
+                    id=args.id, name=args.name, version=args.version, source=args.source,
+                    summary=args.summary, icon=icon, icon_type=icon_type,
+                    open_service=args.open_service, upstream_port=args.upstream_port,
+                    ai=not args.no_ai,
+                )  # fmt: skip
+                groups = args.groups.split(",") if args.groups else None
+                reg = await registry.register(
+                    s, info, settings.addon_port_range, groups, args.rotate_key
+                )
+                await s.commit()
+                print(json.dumps({"port": reg.port, "api_key": reg.api_key,
+                                  "unknown_groups": reg.unknown_groups}))  # fmt: skip
+            case "set-status":
+                await registry.set_status(s, args.id, args.status, args.message)
+                await s.commit()
+            case "unregister":
+                await registry.unregister(s, args.id)
+                await s.commit()
+            case "list":
+                rows = [
+                    {"id": a.id, "name": a.name, "version": a.version, "source": a.source,
+                     "status": a.status, "enabled": a.enabled, "port": a.port}
+                    for a in await registry.list_addons(s)
+                ]  # fmt: skip
+                print(json.dumps(rows))
+    except (registry.RegistryError, AddonError, OSError, ValueError) as e:
+        print(e, file=sys.stderr)
+        return 1
     return 0
 
 
@@ -280,6 +351,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("alias")
     p.add_argument("model")
     p.add_argument("--category", default="chat")
+
+    addons = sub.add_parser("addons", help="the add-on registry (box-manager uses it)")
+    addons = addons.add_subparsers(dest="action", required=True)
+    p = addons.add_parser("register", parents=[common], help="add or update; prints JSON")
+    p.add_argument("--id", required=True)
+    p.add_argument("--name", required=True)
+    p.add_argument("--version", required=True)
+    p.add_argument("--source", required=True, choices=["cc", "local"])
+    p.add_argument("--summary", default="")
+    p.add_argument("--icon", type=Path)
+    p.add_argument("--open-service")
+    p.add_argument("--upstream-port", type=int)
+    p.add_argument("--no-ai", action="store_true", help="no key to the box AI")
+    p.add_argument("--groups", help="comma-separated group names (only when new)")
+    p.add_argument("--rotate-key", action="store_true", help="print a new API key")
+    p = addons.add_parser("set-status", parents=[common])
+    p.add_argument("id")
+    p.add_argument("status", choices=["installing", "updating", "running", "failed", "stopped"])
+    p.add_argument("--message", default="")
+    p = addons.add_parser("unregister", parents=[common])
+    p.add_argument("id")
+    addons.add_parser("list", parents=[common], help="JSON")
 
     sub.add_parser("selftest", parents=[common], help="one chat through the running gateway")
     p = sub.add_parser("policy", parents=[common], help="show or set the model policy")

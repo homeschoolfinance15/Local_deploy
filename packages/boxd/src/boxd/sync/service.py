@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from boxd import __version__
+from boxd.addons.registry import list_addons
 from boxd.db import Database
 from boxd.db.kv import get_setting
 from boxd.engines.base import Engine, EngineError
@@ -36,6 +37,8 @@ from boxd.system.metrics import disk_usage, lan_ip, nvidia_usage, uptime_s
 from remote_deploy_shared.catalog import Catalog
 from remote_deploy_shared.client import DeviceAPIError, DeviceClient, DeviceRevoked
 from remote_deploy_shared.device import (
+    MAX_ADDONS,
+    AddonHeartbeat,
     ComponentVersions,
     Heartbeat,
     LoadedModel,
@@ -285,6 +288,10 @@ class SyncService:
             engine_ok, engine_error = False, e.message
         async with self.db.session() as session:
             defaults = {a.name: a.model for a in await list_aliases(session)}
+            addons = [
+                AddonHeartbeat(id=a.id, version=a.version, status=a.status)
+                for a in await list_addons(session)
+            ][:MAX_ADDONS]
         vm = psutil.virtual_memory()
         disk_total, disk_used = disk_usage(s.data_dir)
         gpus = (
@@ -323,6 +330,7 @@ class SyncService:
             lan_ip=lan_ip(),
             tunnel=tunnel,
             support_access=support,
+            addons=addons,
         )
 
     # ── loops ────────────────────────────────────────────────────────────────

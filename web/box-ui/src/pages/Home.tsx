@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { api, chatUrl, type BoxInfo, type Health, type Me, type MyItems } from "../api";
+import { addonIconUrl, addonUrl, api, chatUrl, type BoxInfo, type Health, type Me, type MyItems } from "../api";
 import { ErrorNote, Link, errorText } from "../ui";
 
-/** Home for everyone: the assistants their groups give them (SPEC §13.2). */
+/** Home for everyone: the assistants and add-ons their groups give them (SPEC §13.2, §19.2). */
 export function Home({ info, me }: { info: BoxInfo; me: Me }) {
   const [items, setItems] = useState<MyItems | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -16,17 +16,18 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
   }, [isAdmin]);
 
   const assistants = chat ? (items?.assistants ?? []) : [];
-  const nothing = items && !assistants.length && !(chat && items.plain_chat);
+  const addons = items?.addons ?? [];
+  const nothing = items && !assistants.length && !addons.length && !(chat && items.plain_chat);
 
   return (
     <>
-      <h1>My assistants</h1>
+      <h1>Home</h1>
       <ErrorNote error={error} />
       {!items && !error && <p className="muted">Loading…</p>}
-      {nothing && !chat && <p className="note">Chat is turned off on this box, so there are no assistants to open.</p>}
+      {nothing && !chat && <p className="note">Chat is turned off on this box, and no apps are shared with you yet.</p>}
       {nothing && chat && (
         <p className="note">
-          Nothing here yet. Ask your admin to give you assistants.
+          Nothing here yet. Ask your admin to give you assistants or apps.
           {isAdmin && (
             <>
               {" "}
@@ -36,7 +37,7 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
         </p>
       )}
 
-      {items && (assistants.length > 0 || (chat && items.plain_chat)) && (
+      {items && (assistants.length > 0 || addons.length > 0 || (chat && items.plain_chat)) && (
         <section className="grid cards">
           {assistants.map((a) => (
             <a
@@ -62,6 +63,21 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
               </p>
               <span className="go">Open Chat →</span>
             </a>
+          )}
+          {addons.map((a) =>
+            a.running ? (
+              <a key={a.id} className="card assistant-card addon-card" href={addonUrl(a.port)} target="_blank" rel="noreferrer">
+                <AddonTitle tile={a} />
+                <p className="muted">{a.summary || "An app on this box."}</p>
+                <span className="go">Open →</span>
+              </a>
+            ) : (
+              <div key={a.id} className="card addon-card off">
+                <AddonTitle tile={a} />
+                <p className="muted">{a.summary || "An app on this box."}</p>
+                <span className="muted">Not running right now{isAdmin && <> (see <Link to="/addons">Add-ons</Link>)</>}</span>
+              </div>
+            ),
           )}
         </section>
       )}
@@ -101,5 +117,17 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
         </>
       )}
     </>
+  );
+}
+
+function AddonTitle({ tile }: { tile: MyItems["addons"][number] }) {
+  return (
+    <h3 className="addon-name">
+      {tile.has_icon && <img className="addon-icon" src={addonIconUrl(tile.id)} alt="" />}
+      <span>
+        {tile.name}
+        {tile.preview && <span className="badge plain">admin preview</span>}
+      </span>
+    </h3>
   );
 }
