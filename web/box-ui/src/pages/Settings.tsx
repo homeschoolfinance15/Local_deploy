@@ -84,8 +84,8 @@ function Users({ me, users, groups, reload }: { me: Me; users: User[]; groups: G
       <h2>Users</h2>
       <p className="muted small-text">
         <b>Admins</b> manage everything here and can use every assistant. <b>Users</b> see the assistants
-        their <b>groups</b> give them. In Chat everyone is a regular user and sees only their own chats;
-        only <b>Power users</b> get the full Chat (workspace, tools, the plain model).
+        their <b>groups</b> give them. In Chat everyone sees only their own chats; only <b>Power users</b> get
+        the full Chat (workspace, tools, the plain model), and admins also get Chat's admin settings.
       </p>
       {temp && <TempPassword {...temp} onClose={() => setTemp(null)} />}
       <ErrorNote error={error} />

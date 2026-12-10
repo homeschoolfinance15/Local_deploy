@@ -46,14 +46,20 @@ LOCKED = {
     # sync shares them, and boxd checks every Chat request itself too).
     "BYPASS_MODEL_ACCESS_CONTROL": "false",
     "ENABLE_FORWARD_USER_INFO_HEADERS": "true",
-    # Accounts come from the chat gate's trusted headers only; nobody is an Open WebUI
-    # admin (its admin panel can add connections around boxd and read others' chats).
+    # Accounts come from the chat gate's trusted headers only. Control-panel admins are
+    # Open WebUI admins; the gate refuses the admin-panel changes that would go around the
+    # box (chatgate.proxy.LOCKED), and these keep other people's chats private.
     "WEBUI_AUTH_TRUSTED_EMAIL_HEADER": EMAIL_HEADER,
     "WEBUI_AUTH_TRUSTED_NAME_HEADER": NAME_HEADER,
     "WEBUI_AUTH_TRUSTED_ROLE_HEADER": ROLE_HEADER,
     "WEBUI_AUTH_TRUSTED_GROUPS_HEADER": GROUPS_HEADER,
     "ENABLE_SIGNUP": "false",
     "DEFAULT_USER_ROLE": "user",
+    "ENABLE_ADMIN_CHAT_ACCESS": "false",
+    "ENABLE_ADMIN_EXPORT": "false",
+    # Admins (and the sync's service admin, which lists every knowledge collection) see
+    # all Workspace items. Open WebUI's default, stated because the sync relies on it.
+    "BYPASS_ADMIN_ACCESS_CONTROL": "true",
     # Open WebUI's own API keys would be a second way in; apps use boxd's /v1 instead.
     "ENABLE_API_KEYS": "false",
     "USER_PERMISSIONS_FEATURES_API_KEYS": "false",

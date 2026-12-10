@@ -6,11 +6,13 @@ None → back to the control panel login; temp password → the control panel. O
 client-sent ``X-Box-User-*`` and ``X-Forwarded-*`` headers and the ``box_session`` cookie
 are dropped, the gate's own identity headers (email, name, role, groups) are added, and
 the request is streamed to Open WebUI (HTTP and WebSocket) over its unix socket
-(``Settings.open_webui_socket_path``).
+(``Settings.open_webui_socket_path``). A few Open WebUI admin-panel changes are refused
+here (``LOCKED``): control-panel admins are Open WebUI admins, but the box stays in charge.
 """
 
 import asyncio
 import logging
+import re
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import urlencode
 
@@ -80,6 +82,53 @@ ASCII_ONLY = (
     "Chat needs an email address with plain (ASCII) characters only. "
     "Ask an admin to create your login again with such an address."
 )
+# Open WebUI admin-panel changes the gate refuses (SPEC §13.1): (methods, path pattern,
+# why). Control-panel admins are Open WebUI admins; these would send data around boxd,
+# open the employee lockdown, fight the control panel (which manages users and groups),
+# or show other people's chats. Paths as Open WebUI 0.14 has them; re-check when bumping.
+_CHANGES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_AROUND_THE_BOX = (
+    "The box manages this: AI connections and services that would send data around it "
+    "can't be changed in Chat."
+)
+_CONTROL_PANEL = "Users and groups are managed in the box's control panel (Settings)."
+_PRIVATE = "People's chats stay private on this box."
+LOCKED: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
+    (methods, re.compile(pattern), why)
+    for methods, pattern, why in (
+        # Model connections, Ollama, connectors/tool servers, remote machines, code
+        # execution, config import; cloud images, video, voice; document settings
+        # (embedding engine, extraction services, reset); pipelines.
+        (_CHANGES, r"/openai/(config/update|verify|models/)", _AROUND_THE_BOX),
+        (_CHANGES, r"/ollama/", _AROUND_THE_BOX),
+        (_CHANGES, r"/api/v1/configs/(connections|connectors|tool_servers|oauth/clients|"
+                   r"machines|code_execution|import)", _AROUND_THE_BOX),
+        (_CHANGES, r"/api/v1/(images|videos|audio)/(config/update|connections/verify)",
+         _AROUND_THE_BOX),
+        (_CHANGES, r"/api/v1/retrieval/(config/update|embedding/update|reset/)",
+         _AROUND_THE_BOX),
+        (_CHANGES, r"/api/v1/(pipelines|machines)/", _AROUND_THE_BOX),
+        # Accounts, roles, sign-in settings, default permissions, groups and members.
+        (_CHANGES, r"/api/v1/auths/(add|admin/)", _CONTROL_PANEL),
+        (_CHANGES, r"/api/v1/users/(default/permissions|[^/]+/update|[^/]+)$", _CONTROL_PANEL),
+        (_CHANGES, r"/api/v1/groups/(create|id/[^/]+/(update|delete|users/add|users/remove))$",
+         _CONTROL_PANEL),
+        # Ratings carry a copy of the chat; Open WebUI's admin chat switch doesn't cover
+        # them. Per-person activity isn't shown either (usage is totals only, §13.2).
+        (frozenset({"GET"}), r"/api/v1/evaluations/feedbacks/(all|list)", _PRIVATE),
+        (frozenset({"GET"}), r"/api/v1/analytics/users", _PRIVATE),
+    )
+)  # fmt: skip
+
+
+def locked(method: str, path: str) -> str | None:
+    """Why the gate refuses this request, or None."""
+    for methods, pattern, why in LOCKED:
+        if method in methods and pattern.match(path):
+            return why
+    return None
+
+
 STARTING_PAGE = """<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=5>
 <title>Chat is starting</title><body style="font-family:system-ui;margin:3rem">
 <h1>Chat is starting…</h1><p>Open WebUI is not answering yet. This page retries every
@@ -111,11 +160,12 @@ def groups_header(user: User, group_names: list[str]) -> str:
 
 
 def identity_headers(user: User, group_names: list[str]) -> dict[str, str]:
-    """Everyone is a regular user in Open WebUI, admins included (SPEC §13.1)."""
+    """Control-panel admins are Open WebUI admins; everyone else is a user (SPEC §13.1).
+    Open WebUI applies the role at each sign-in (the sync also reaches open sessions)."""
     return {
         EMAIL_HEADER: user.email,
         NAME_HEADER: _display_name(user),
-        ROLE_HEADER: "user",
+        ROLE_HEADER: "admin" if user.role == "admin" else "user",
         GROUPS_HEADER: groups_header(user, group_names),
     }
 
@@ -256,6 +306,8 @@ def create_chat_gate(main_app: FastAPI) -> Starlette:
             return refuse(request, user)
         if not user.email.isascii():  # can't go in an HTTP header (older accounts)
             return JSONResponse({"detail": ASCII_ONLY}, 403)
+        if why := locked(request.method, request.url.path):
+            return JSONResponse({"detail": why}, 403)
 
         client: httpx.AsyncClient = request.app.state.client
         groups = await group_names(user)

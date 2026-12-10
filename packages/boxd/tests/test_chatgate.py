@@ -43,6 +43,10 @@ async def test_env_file_written_at_startup(box, settings):
         "ENABLE_DIRECT_CONNECTIONS": "false",
         "ENABLE_SIGNUP": "false",
         "ENABLE_API_KEYS": "false",
+        # Admins are Open WebUI admins, but other people's chats stay private:
+        "ENABLE_ADMIN_CHAT_ACCESS": "false",
+        "ENABLE_ADMIN_EXPORT": "false",
+        "BYPASS_ADMIN_ACCESS_CONTROL": "true",
         # Features on box-wide; who may use them is per group (Power users, SPEC §13.2):
         "OFFLINE_MODE": "false",
         "ENABLE_WEB_SEARCH": "true",
@@ -336,7 +340,7 @@ async def test_gate_forwards_with_identity_headers(box, gate):
         h = seen["headers"]
         assert h["x-box-user-email"] == "owner@acme.test"
         assert h["x-box-user-name"] == "owner"
-        assert h["x-box-user-role"] == "user", "admins are plain users in Open WebUI"
+        assert h["x-box-user-role"] == "admin", "control-panel admins are Chat admins"
         # Always "Everyone" (an empty header would keep old memberships), plus "Admins".
         assert h["x-box-user-groups"] == "Everyone,Billing,Admins"
         assert h["cookie"] == "token=owui-jwt", "the boxd session cookie is not passed on"
@@ -355,6 +359,65 @@ async def test_gate_forwards_with_identity_headers(box, gate):
         c.headers.clear()
         seen = (await c.get(f"http://{addr}/plain", headers=headers)).json()["headers"]
         assert "accept-encoding" not in seen and "user-agent" not in seen
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "why"),
+    [
+        ("POST", "/openai/config/update", "around it"),
+        ("POST", "/openai/verify", "around it"),
+        ("POST", "/ollama/api/pull", "around it"),
+        ("POST", "/api/v1/configs/connections", "around it"),
+        ("POST", "/api/v1/configs/tool_servers", "around it"),
+        ("POST", "/api/v1/configs/import", "around it"),
+        ("POST", "/api/v1/audio/config/update", "around it"),
+        ("POST", "/api/v1/images/config/update", "around it"),
+        ("POST", "/api/v1/retrieval/config/update", "around it"),
+        ("POST", "/api/v1/retrieval/reset/db", "around it"),
+        ("POST", "/api/v1/pipelines/add", "around it"),
+        ("POST", "/api/v1/machines/ssh", "around it"),
+        ("POST", "/api/v1/auths/add", "control panel"),
+        ("POST", "/api/v1/auths/admin/config", "control panel"),
+        ("POST", "/api/v1/users/default/permissions", "control panel"),
+        ("POST", "/api/v1/users/u-1/update", "control panel"),
+        ("DELETE", "/api/v1/users/u-1", "control panel"),
+        ("POST", "/api/v1/groups/create", "control panel"),
+        ("POST", "/api/v1/groups/id/g-1/users/add", "control panel"),
+        ("GET", "/api/v1/evaluations/feedbacks/all/export", "private"),
+        ("GET", "/api/v1/evaluations/feedbacks/list", "private"),
+        ("GET", "/api/v1/analytics/users", "private"),
+    ],
+)
+async def test_gate_refuses_locked_admin_changes(box, gate, method, path, why):
+    addr, upstream = gate
+    token = await session_token(box, "owner@acme.test", role="admin")
+    async with running(fake_open_webui(), **upstream), httpx.AsyncClient() as c:
+        r = await c.request(
+            method, f"http://{addr}{path}", headers={"Cookie": f"box_session={token}"}
+        )
+        assert r.status_code == 403, "refused by the gate, never forwarded"
+        assert why in r.json()["detail"]
+
+
+async def test_gate_forwards_what_admins_and_power_users_keep(box, gate):
+    addr, upstream = gate
+    token = await session_token(box, "owner@acme.test", role="admin")
+    async with running(fake_open_webui(), **upstream), httpx.AsyncClient() as c:
+        for method, path in [
+            ("POST", "/api/chat/completions"),
+            ("GET", "/api/v1/configs/connections"),  # reading the settings page
+            ("POST", "/api/v1/users/user/settings/update"),  # one's own settings
+            ("POST", "/api/v1/groups/id/g-1/users"),  # listing a group's members
+            ("POST", "/api/v1/functions/create"),  # admin Functions
+            ("POST", "/api/v1/knowledge/create"),
+            ("POST", "/api/v1/retrieval/process/file"),
+            ("POST", "/api/v1/models/create"),
+            ("GET", "/api/v1/evaluations/feedbacks/user"),  # one's own ratings
+            ("GET", "/api/v1/analytics/summary"),  # totals
+        ]:
+            r = await c.request(method, f"http://{addr}{path}",
+                                headers={"Cookie": f"box_session={token}"})  # fmt: skip
+            assert r.status_code == 200 and r.json()["path"] == path, path
 
 
 async def test_gate_signout_ends_box_session(box, gate):

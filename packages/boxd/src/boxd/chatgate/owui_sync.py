@@ -1,11 +1,12 @@
-"""Keep Open WebUI's groups, members, permissions, default models, model sharing and the
-assistants' documents equal to the control panel (SPEC §13.2, ARCHITECTURE §3.9).
+"""Keep Open WebUI's roles, groups, members, permissions, default models, model sharing
+and the assistants' documents equal to the control panel (SPEC §13.2, ARCHITECTURE §3.9).
 
 boxd signs in as a hidden service admin (``box-service@box.invalid``) over Open WebUI's
-private unix socket with the trusted headers and role ``admin``; no person is ever an
-Open WebUI admin. ``desired_state()`` reads box.db; ``reconcile()`` compares it with what
-Open WebUI has and applies only the differences. ``OpenWebUISync`` runs it at start,
-after every relevant change (``request()``) and every 10 minutes, retrying with back-off.
+private unix socket with the trusted headers and role ``admin``. People are Open WebUI
+admins only if they're control-panel admins. ``desired_state()`` reads box.db;
+``reconcile()`` compares it with what Open WebUI has and applies only the differences.
+``OpenWebUISync`` runs it at start, after every relevant change (``request()``) and every
+10 minutes, retrying with back-off.
 """
 
 import asyncio
@@ -231,6 +232,22 @@ def _grant_set(grants: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
     return {(g["principal_type"], g["principal_id"], g["permission"]) for g in grants or []}
 
 
+async def _set_roles(api: "_Api", users: list[dict[str, Any]], admins: set[str]) -> None:
+    """Control-panel admins are Open WebUI admins, everyone else a user (SPEC §13.1). The
+    gate's role header does this at each sign-in; this reaches sessions already open."""
+    for u in users:
+        email = u["email"].lower()
+        want = "admin" if email in admins else "user"
+        if email == SERVICE_EMAIL or u.get("role") == want:
+            continue
+        try:
+            await api.call("POST", f"/api/v1/users/{u['id']}/update", {"role": want})
+        except OpenWebUIError as e:  # e.g. Open WebUI's protected first account
+            log.warning("Can't set a Chat role (applies at their next sign-in): %s", e)
+        else:
+            api.changes.append(f"make a person {want}")
+
+
 async def _list_collections(api: "_Api") -> list[dict[str, Any]]:
     """Every knowledge collection in Chat (the service admin sees them all), all pages."""
     out: list[dict[str, Any]] = []
@@ -287,6 +304,7 @@ async def reconcile(http: httpx.AsyncClient, desired: Desired) -> list[str]:
 
     users = (await api.call("GET", "/api/v1/users/all"))["users"]
     user_ids = {u["email"].lower(): u["id"] for u in users}
+    await _set_roles(api, users, desired.groups[box_groups.ADMINS].members)
 
     # Groups: create / update / delete, then members.
     current = {}

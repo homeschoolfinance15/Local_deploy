@@ -17,6 +17,7 @@ from boxd.chatgate.owui_sync import (
     reconcile,
 )
 from boxd.db.kv import get_setting
+from boxd.db.tables import User
 
 FRONT_DESK = {"name": "Front desk", "slug": "front-desk", "welcome": "Hi!",
               "instructions": "Be the front desk.", "starters": ["Open hours?"]}  # fmt: skip
@@ -35,6 +36,7 @@ class FakeOpenWebUI:
         self.members: dict[str, set[str]] = {}
         self.models: dict[str, dict] = {}
         self.knowledge: dict[str, dict] = {}
+        self.protected: set[str] = set()
         self.signins: list[dict] = []
         self.token = "service-token"
         self.calls: list[str] = []
@@ -70,6 +72,11 @@ class FakeOpenWebUI:
         match method, parts:
             case "GET", ["users", "all"]:
                 return httpx.Response(200, json={"users": list(self.users.values())})
+            case "POST", ["users", uid, "update"]:
+                if uid in self.protected:  # Open WebUI's first account
+                    return httpx.Response(403, json={"detail": "Action prohibited"})
+                self.users[uid].update(body)
+                return httpx.Response(200, json=self.users[uid])
             case "GET", ["groups"]:
                 return httpx.Response(200, json=list(self.groups.values()))
             case "POST", ["groups", "create"]:
@@ -410,4 +417,33 @@ async def test_collections_for_the_documents_picker(box, admin, owui, monkeypatc
 
     staff = await box.login_as("staff@box.test")
     assert (await staff.get("/api/ui/assistants/collections")).status_code == 403
+    await staff.aclose()
+
+
+async def test_control_panel_admins_are_chat_admins(box, admin, owui, caplog):
+    staff = await box.login_as("staff@box.test")
+    boss = owui.add_user("admin@box.test")
+    clerk = owui.add_user("staff@box.test")
+    owui.users[clerk]["role"] = "admin"  # made admin inside Chat: undone
+    owui.add_user(SERVICE_EMAIL)
+    owui.users[next(u for u, x in owui.users.items() if x["email"] == SERVICE_EMAIL)]["role"] = (
+        "admin"
+    )
+
+    changes = await sync(box, owui)
+    assert changes.count("make a person admin") == 1 and "make a person user" in changes
+    roles = {x["email"]: x["role"] for x in owui.users.values()}
+    assert roles == {"admin@box.test": "admin", "staff@box.test": "user", SERVICE_EMAIL: "admin"}
+
+    # Demoted in the control panel: demoted in Chat. A refused change doesn't stop the run.
+    users = {u["email"]: u["id"] for u in (await admin.get("/api/ui/users")).json()}
+    kid = owui.add_collection("Rates")
+    await admin.post("/api/ui/assistants", json={**FRONT_DESK, "collections": [kid]})
+    owui.protected.add(boss)
+    async with box.db.session() as s:
+        (await s.get(User, users["admin@box.test"])).role = "user"
+        await s.commit()
+    changes = await sync(box, owui)
+    assert "make a person user" not in changes and "update model front-desk" in changes
+    assert "Can't set a Chat role" in caplog.text
     await staff.aclose()
