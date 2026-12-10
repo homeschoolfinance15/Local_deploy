@@ -600,3 +600,24 @@ Most of the system can be built and tested on one laptop (the operator's dev mac
 12. ~~Open WebUI's own OS user~~ **Decided 2026-12-09:** not needed for now. Power users are the client's own admin (the person who manages the box for the office), so Chat tools running as `boxd`'s user is an accepted risk (§13.1).
 13. Operator SSH keys come from the CC (§12.3): pin their fingerprints at install time, or sign them with the release key? *Left as is for now (2026-12-09).*
 14. Deleted control-panel users keep their Open WebUI account and chats; someone later given the same email gets them. Delete the Chat account with the user, or keep chats for the business?
+
+---
+
+## 19. Add-ons
+
+An **add-on** is any app a developer packages for boxes: a web app, a database, a game, a background agent, in any language, as long as it runs in containers. It is installed on boxes from the Command Center (to many boxes at once, or a few) or over SSH (`sudo boxctl addon install`). On the box it runs in containers, gets its own port behind the box login, its own AI key, and a tile on Home for the people allowed to use it. Admins see every add-on on the box; the Command Center shows which box has which add-on. Plan and build order: [docs/proposals/addons-implementation-plan.md](proposals/addons-implementation-plan.md) (sections below are added as each step lands).
+
+### 19.1 The package format (built 2026-12-10)
+
+**A folder** with:
+- **`addon.toml`**: `manifest_version = 1`, `id` (2-40 lowercase letters, digits and `-`, starting with a letter; never changes), `name` (≤ 60), `version` (semver; updates only go forward), optional `summary` (≤ 200), `icon` (a `.png` or `.svg` in the folder, ≤ 256 KB), `open` (`"<service>:<container port>"`, the piece people open; none = a background add-on with no tile), `health` (a path, default `/`; any answer below 500 is healthy). `[permissions]`: `network` (`none` default, `lan`, `internet`), `ai` (default true: the add-on gets `BOX_API_URL` + `BOX_API_KEY`), `memory_mb` (default 512, shared by its services), `cpus` (default 1.0). Unknown keys are refused, so typos show up.
+- **`compose.yml`**: a **safe subset** of Docker Compose. Per service: `image` or `build` (`context`, `dockerfile`; both given = built), `command`, `entrypoint`, `environment` (map or list; names starting with `BOX_` are the box's), `ports` (container ports only: the box assigns the outside port), `volumes` (named volumes only, `name:/path[:ro]`), `depends_on` (`condition: service_started` only), `working_dir`, `user`. Top level: `services`, `volumes` (no options), and the obsolete `version` (ignored). Everything else is refused with a message naming the key and why (`privileged`, `network_mode`, `cap_add`, `devices`, `pid`, `ipc`, host folders, `extra_hosts`, `security_opt`, `volumes_from`, `secrets`, `configs`, `x-` extensions, YAML aliases, …). At most 10 services and 20 volumes; the `open` service must exist and list that port; `depends_on` can't go round in a circle.
+- the icon and the build folders.
+
+**The package** (`<id>-<version>.boxaddon`): a tar.gz whose **first file is `addon.toml`** (so the Command Center reads it without unpacking), then `compose.yml`, then the rest; with `--images`, the images as `images.tar` (from `podman save --multi-image-archive`) at the end, for boxes without internet. Packing leaves out hidden files (`.git`, `.env`, `.venv`), `node_modules`, `__pycache__` and earlier packages, refuses links, and fixes owners, times and modes, so the same folder packs to the same bytes.
+
+**Seal** (needed for Command Center installs, not for SSH ones): `<pkg>.sha256` is `"<sha256>  <id>-<version>.boxaddon\n"` (sha256sum's format) and `<pkg>.sha256.sig` an ed25519 signature over that text, by a release key the boxes trust (§11.1). Checkers rebuild the text from the file's hash and its manifest, so renaming the file doesn't matter and a multi-GB package is never read into memory to check it.
+
+**Safe unpack** (box and checks): only regular files and folders; no absolute paths, `..`, links or special files; the first file must be `addon.toml`; at most 5,000 files; unpacked at most 4 times the package and free disk minus 2 GB. A refused package leaves nothing behind.
+
+**The tool** (`build/addon.py`): `check <folder|package> [--pubkey KEY]` validates (and checks the checksum and seal next to a package); `pack <folder> [--images] [--out DIR]` writes the package and its `.sha256` (with `--images` it runs `podman build` for `build:` services, tagged `localhost/rd-<id>-<service>:<version>`, and `podman pull` for `image:` ones, then saves them all); `sign <pkg>.sha256 [--key-file KEY]` writes the seal (key from the file or `RELEASE_SIGNING_KEY`, as `build/sign.py`).

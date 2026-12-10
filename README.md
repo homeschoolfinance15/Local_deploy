@@ -37,6 +37,7 @@ deploy/              Command Center hosting: Dockerfile, compose (Postgres, Cadd
 build/bundle.py      self-contained per-platform bundles (boxd, box-manager, open-webui)
 build/release.py     assembles a signed release (manifest.json + bundles; Ollama/Tailscale
                      pinned in build/upstream.toml); build/sign.py = release keys
+build/addon.py       check, pack and seal add-ons (apps for boxes; SPEC §19)
 installer/get.sh     the curl | sh bootstrap; installer/test/ = throwaway Ubuntu container
 build/open-webui/    pinned Open WebUI version, upstream lock, reviewed license files
 dev/                 dev-mode box + CC configs (data goes in dev/<name>/, gitignored), dev runners
