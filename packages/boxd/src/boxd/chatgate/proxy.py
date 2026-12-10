@@ -39,10 +39,10 @@ from boxd.ui.headers import CHAT_HEADERS, SecurityHeaders
 log = logging.getLogger("boxd.chatgate")
 
 SIGNOUT_PATH = "/api/v1/auths/signout"
-# Open WebUI's "who is signed in" endpoint and its answer when the session's user isn't
-# the one in the trusted email header (open_webui/utils/auth.py, 0.14).
+# Open WebUI's "who is signed in" endpoint: with the browser's token and the gate's
+# trusted email header it answers 200 only for that same person (open_webui/utils/auth.py
+# answers 401 "User mismatch" for another person's token, 0.14).
 SESSION_PATH = "/api/v1/auths/"
-USER_MISMATCH = "User mismatch"
 SESSION_CHECK_TIMEOUT = 5.0
 IDENTITY_PREFIX = "x-box-user-"
 # Client-sent forwarding headers are dropped: Open WebUI trusts the gate's own (its
@@ -222,14 +222,14 @@ def _raw_target(conn: HTTPConnection) -> bytes:
     return path + (b"?" + query if query else b"")
 
 
-async def someone_elses_session(
+async def own_chat_session(
     client: httpx.AsyncClient, request: Request, user: User, group_names: list[str]
 ) -> bool:
-    """Whether the Open WebUI session a sign-out ends belongs to another person than the
-    box login. Asks Open WebUI itself: its session check with this browser's token and the
-    gate's identity headers answers 401 "User mismatch" exactly in that case. Anything
-    else (same person, expired or no token, Open WebUI unreachable) counts as the person's
-    own sign-out, so the box login ends with it."""
+    """Whether the Open WebUI session a sign-out ends is this box login's own. Asks Open
+    WebUI itself: its session check with this browser's token and the gate's identity
+    headers answers 200 with the person's email exactly in that case. Anything else
+    (another person's session, an expired or invalid token, no token, Open WebUI failing
+    or unreachable) is not a confirmed sign-out, so the box login stays (SPEC §13.1)."""
     skip = HOP_BY_HOP | {"content-length", "content-type"}
     try:
         r = await client.get(
@@ -237,10 +237,13 @@ async def someone_elses_session(
             headers=upstream_headers(request, user, group_names, skip),
             timeout=SESSION_CHECK_TIMEOUT,
         )
-    except httpx.HTTPError as e:
+        if r.status_code != 200:
+            return False
+        email = r.json().get("email")
+    except (httpx.HTTPError, ValueError, AttributeError) as e:
         log.warning("checking the Chat session before sign-out failed: %s", e)
         return False
-    return r.status_code == 401 and USER_MISMATCH in r.text
+    return isinstance(email, str) and email.lower() == user.email.lower()
 
 
 def create_chat_gate(main_app: FastAPI) -> Starlette:
@@ -312,10 +315,11 @@ def create_chat_gate(main_app: FastAPI) -> Starlette:
         client: httpx.AsyncClient = request.app.state.client
         groups = await group_names(user)
         signout = request.method == "POST" and request.url.path == SIGNOUT_PATH
-        # Signing out of Chat signs out of the box too, unless the Chat session being
-        # ended is someone else's: Open WebUI signs a stale session out by itself when
-        # another person has logged in to the control panel on this browser (SPEC §13.1).
-        if signout and not await someone_elses_session(client, request, user, groups):
+        # Signing out of Chat signs out of the box too, but only when Open WebUI confirms
+        # the Chat session is this person's. It signs a browser out by itself when the
+        # session is another person's (someone else logged in to the control panel on this
+        # browser) or its token expired or no longer verifies (SPEC §13.1).
+        if signout and await own_chat_session(client, request, user, groups):
             async with main_app.state.db.session() as session:
                 await end_session(session, request.cookies[SESSION_COOKIE])
                 await session.commit()

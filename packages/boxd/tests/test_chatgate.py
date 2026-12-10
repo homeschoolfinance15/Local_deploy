@@ -237,8 +237,12 @@ def fake_open_webui() -> Starlette:
         """Like Open WebUI 0.14 in trusted-header mode: a token ("owui:<email>" here) of
         another person than the trusted email header is a mismatch."""
         token = request.headers.get("authorization", "").removeprefix("Bearer ")
-        if not token.startswith("owui:"):
+        if not token:
             return JSONResponse({"detail": "Not authenticated"}, 401)
+        if token == "boom":
+            return JSONResponse({"detail": "Internal Server Error"}, 500)
+        if not token.startswith("owui:"):  # expired, or signed with an older secret
+            return JSONResponse({"detail": "Invalid token"}, 401)
         if token.removeprefix("owui:") != request.headers.get("x-box-user-email"):
             return JSONResponse({"detail": "User mismatch. Please sign in again."}, 401)
         return JSONResponse({"email": token.removeprefix("owui:")})
@@ -423,7 +427,7 @@ async def test_gate_forwards_what_admins_and_power_users_keep(box, gate):
 async def test_gate_signout_ends_box_session(box, gate):
     addr, upstream = gate
     token = await session_token(box, "owner@acme.test")
-    headers = {"Cookie": f"box_session={token}"}
+    headers = {"Cookie": f"box_session={token}", "Authorization": "Bearer owui:owner@acme.test"}
     async with running(fake_open_webui(), **upstream), httpx.AsyncClient() as c:
         r = await c.post(f"http://{addr}/api/v1/auths/signout", headers=headers)
         assert r.status_code == 200
@@ -459,6 +463,34 @@ async def test_gate_signout_of_someone_elses_chat_keeps_box_session(box, gate):
         r = await c.post(url, headers=own)
         assert any(c.startswith("box_session") for c in r.headers.get_list("set-cookie"))
         assert (await c.get(f"http://{addr}/x", headers=own)).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [None, "Bearer expired-or-old-secret", "Bearer boom"],
+    ids=["no-token", "stale-token", "check-fails"],
+)
+async def test_gate_signout_with_unconfirmed_chat_session_keeps_box_session(
+    box, gate, authorization
+):
+    """Regression: Open WebUI signs a browser out by itself when its token has expired or
+    no longer verifies (e.g. after a restart). Only a sign-out Open WebUI confirms as this
+    same person's ends the box login; anything else must leave it alone."""
+    addr, upstream = gate
+    token = await session_token(box, "owner@acme.test")
+    headers = {"Cookie": f"box_session={token}"}
+    if authorization:
+        headers["Authorization"] = authorization
+    async with running(fake_open_webui(), **upstream), httpx.AsyncClient() as c:
+        r = await c.post(f"http://{addr}/api/v1/auths/signout", headers=headers)
+        assert r.status_code == 200, "the Chat sign-out itself still goes through"
+        assert any(c.startswith("token=") for c in r.headers.get_list("set-cookie"))
+        assert not any(c.startswith("box_session") for c in r.headers.get_list("set-cookie"))
+        assert (await c.get(f"http://{addr}/x", headers=headers)).status_code == 200
+    browser = box.new_client()
+    browser.cookies.set("box_session", token)
+    assert (await browser.get("/api/ui/me")).status_code == 200
+    await browser.aclose()
 
 
 async def test_gate_when_open_webui_is_down(box, gate):
