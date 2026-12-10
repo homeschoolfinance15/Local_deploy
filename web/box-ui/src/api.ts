@@ -36,10 +36,15 @@ export type AssistantInput = {
   welcome: string;
   starters: string[];
   group_ids: number[];
+  /** Chat (Open WebUI) knowledge collections it answers from, by id. */
+  collections: string[];
   enabled: boolean;
   model_settings: ModelSettings;
 };
 export type Assistant = AssistantInput & { id: number; created_at: string; updated_at: string };
+/** A document collection in Chat, for the Documents picker. */
+export type Collection = { id: string; name: string; description: string; owner: string | null; files: number | null };
+export type Collections = { collections: Collection[]; error: string | null };
 export type BaseModels = { models: { name: string; label: string }[]; error: string | null };
 export type MyItems = {
   assistants: { slug: string; name: string; welcome: string; preview: boolean }[];
@@ -422,6 +427,7 @@ export const api = {
 
   assistants: () => get<Assistant[]>("/api/ui/assistants"),
   baseModels: () => get<BaseModels>("/api/ui/assistants/base-models"),
+  collections: () => get<Collections>("/api/ui/assistants/collections"),
   usage: () => get<UsageByItem>("/api/ui/usage/assistant"),
   addAssistant: (a: AssistantInput) => post<Assistant>("/api/ui/assistants", a),
   updateAssistant: (id: number, a: AssistantInput) => put<Assistant>(`/api/ui/assistants/${id}`, a),

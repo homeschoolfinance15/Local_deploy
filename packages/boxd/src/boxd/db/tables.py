@@ -137,6 +137,17 @@ class AssistantGroup(Base):
     )
 
 
+class AssistantKnowledge(Base):
+    """An Open WebUI knowledge collection an assistant answers from (SPEC §13.2)."""
+
+    __tablename__ = "assistant_knowledge"
+
+    assistant_id: Mapped[int] = mapped_column(
+        ForeignKey("assistants.id", ondelete="CASCADE"), primary_key=True
+    )
+    collection: Mapped[str] = mapped_column(String(100), primary_key=True)  # Open WebUI id
+
+
 class UsageDaily(Base):
     """Calls per day, assistant and person (0 = an app). SPEC §13.2 usage."""
 

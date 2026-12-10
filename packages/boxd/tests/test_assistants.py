@@ -473,3 +473,20 @@ async def test_usage_counts_survive_a_failed_write(box):
     async with box.app.state.db.session() as s:
         row = await s.scalar(select(UsageDaily))
     assert (row.kind, row.item_id, row.user_id, row.calls, row.errors) == ("assistant", 1, 5, 1, 1)
+
+
+async def test_assistant_collections_are_checked(admin):
+    base = {"name": "Docs", "slug": "docs"}
+    r = await admin.post("/api/ui/assistants", json={**base, "collections": ["a b"]})
+    assert r.status_code == 400 and "collection" in r.text
+    r = await admin.post("/api/ui/assistants",
+                         json={**base, "collections": [f"kb-{i}" for i in range(21)]})  # fmt: skip
+    assert r.status_code == 400 and "at most 20" in r.text
+    r = await admin.post("/api/ui/assistants",
+                         json={**base, "collections": ["kb-2", " kb-1 ", "kb-2", ""]})  # fmt: skip
+    assert r.status_code == 201, r.text
+    a = r.json()
+    assert a["collections"] == ["kb-1", "kb-2"]
+    r = await admin.put(f"/api/ui/assistants/{a['id']}", json={**base, "collections": []})
+    assert r.json()["collections"] == []
+    assert (await admin.get("/api/ui/assistants")).json()[0]["collections"] == []

@@ -9,14 +9,24 @@ import pytest
 
 from boxd.assistants import groups
 from boxd.chatgate.openwebui import POWER_USER_PERMISSIONS
-from boxd.chatgate.owui_sync import SERVICE_EMAIL, desired_state, reconcile
+from boxd.chatgate.owui_sync import (
+    KNOWLEDGE_GRANTS,
+    SERVICE_EMAIL,
+    OpenWebUISync,
+    desired_state,
+    reconcile,
+)
+from boxd.db.kv import get_setting
 
 FRONT_DESK = {"name": "Front desk", "slug": "front-desk", "welcome": "Hi!",
               "instructions": "Be the front desk.", "starters": ["Open hours?"]}  # fmt: skip
 
 
 class FakeOpenWebUI:
-    """Groups, members, base-model entries and access grants, like Open WebUI keeps them."""
+    """Groups, members, base-model entries, knowledge collections and access grants, like
+    Open WebUI keeps them."""
+
+    PAGE = 2  # knowledge list page size (Open WebUI's is 30)
 
     def __init__(self):
         self.ids = (f"id{i}" for i in itertools.count(1))
@@ -24,6 +34,7 @@ class FakeOpenWebUI:
         self.groups: dict[str, dict] = {}
         self.members: dict[str, set[str]] = {}
         self.models: dict[str, dict] = {}
+        self.knowledge: dict[str, dict] = {}
         self.signins: list[dict] = []
         self.token = "service-token"
         self.calls: list[str] = []
@@ -32,6 +43,16 @@ class FakeOpenWebUI:
         uid = next(self.ids)
         self.users[uid] = {"id": uid, "email": email, "role": "user"}
         return uid
+
+    def add_collection(self, name: str, owner: str = "Pat", grants: list | None = None) -> str:
+        kid = f"kb-{next(self.ids)}"
+        self.knowledge[kid] = {
+            "id": kid, "user_id": "owner", "name": name, "description": f"About {name}",
+            "user": {"id": "owner", "name": owner, "email": "pat@box.test"}, "file_count": 3,
+            "access_grants": [{"id": "x", "resource_type": "knowledge", "resource_id": kid,
+                               "created_at": 0, **g} for g in grants or []],
+        }  # fmt: skip
+        return kid
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -85,9 +106,21 @@ class FakeOpenWebUI:
                 return httpx.Response(200, json=m)
             case "POST", ["models", "model", "update"]:
                 m = self.models[body["id"]]
-                m.update(name=body["name"], meta=body["meta"], is_active=body["is_active"])
+                m.update(name=body["name"], meta=body["meta"], params=body["params"],
+                         is_active=body["is_active"])  # fmt: skip
                 m["access_grants"] = [{"id": "g", **g} for g in body["access_grants"]]
                 return httpx.Response(200, json=m)
+            case "GET", ["knowledge"]:
+                page = int(request.url.params.get("page", 1))
+                items = list(self.knowledge.values())
+                chunk = items[(page - 1) * self.PAGE : page * self.PAGE]
+                return httpx.Response(200, json={"items": chunk, "total": len(items)})
+            case "POST", ["knowledge", kid, "access", "update"]:
+                k = self.knowledge[kid]
+                stored = {"id": "y", "resource_type": "knowledge", "resource_id": kid}
+                k["access_grants"] = [{**stored, "created_at": 1, **g}
+                                      for g in body["access_grants"]]  # fmt: skip
+                return httpx.Response(200, json={**k, "files": []})
             case "POST", ["models", "model", "delete"]:
                 del self.models[body["id"]]
                 return httpx.Response(200, json=True)
@@ -104,6 +137,12 @@ class FakeOpenWebUI:
         names = {g["id"]: g["name"] for g in self.groups.values()}
         return {names[g["principal_id"]] for g in self.models[model]["access_grants"]}
 
+    def collection_grants(self, kid: str) -> set[tuple[str, str, str]]:
+        """(type, group name or principal id, permission) of a collection's sharing."""
+        names = {g["id"]: g["name"] for g in self.groups.values()}
+        return {(g["principal_type"], names.get(g["principal_id"], g["principal_id"]),
+                 g["permission"]) for g in self.knowledge[kid]["access_grants"]}  # fmt: skip
+
 
 @pytest.fixture
 def owui():
@@ -111,10 +150,16 @@ def owui():
 
 
 async def sync(box, owui) -> list[str]:
+    """One sync run, as the background loop does it (with the remembered sharing)."""
+    return await OpenWebUISync(box.app.state.settings, box.db, owui.transport()).run_once()
+
+
+async def test_reconcile_alone(box, owui):
     async with box.db.session() as s:
         desired = await desired_state(s)
     async with httpx.AsyncClient(transport=owui.transport(), base_url="http://owui") as http:
-        return await reconcile(http, desired)
+        assert await reconcile(http, desired)
+    assert set(owui.models) == {"assistant"}
 
 
 async def test_sync_mirrors_the_control_panel(box, admin, owui):
@@ -217,3 +262,152 @@ async def test_desired_state_without_power_users_members(box):
         d = await desired_state(s)
     assert set(d.groups) == {groups.POWER_USERS, groups.ADMINS}
     assert set(d.models) == {"assistant"}
+
+
+# ── assistants with documents ─────────────────────────────────────────────────
+def grant(principal_id: str, permission: str = "read", kind: str = "group") -> dict:
+    return {"principal_type": kind, "principal_id": principal_id, "permission": permission}
+
+
+async def granted(box) -> dict:
+    async with box.db.session() as s:
+        return await get_setting(s, KNOWLEDGE_GRANTS)
+
+
+async def test_assistant_documents_are_attached_and_shared(box, admin, owui):
+    group = (await admin.post("/api/ui/groups", json={"name": "Front office"})).json()
+    await sync(box, owui)  # the groups exist in Chat now
+    front_office = owui.group_by_name("Front office")["id"]
+    # The owner shared "Policies" with one person and let Front office edit it.
+    policies = owui.add_collection(
+        "Policies", grants=[grant("u-kim", kind="user"), grant(front_office, "write")]
+    )
+    prices = owui.add_collection("Prices")
+    untouched = owui.add_collection("Someone's notes")
+    a = (await admin.post("/api/ui/assistants", json={
+        **FRONT_DESK, "group_ids": [group["id"]], "collections": [prices, policies],
+    })).json()  # fmt: skip
+    assert a["collections"] == sorted([prices, policies])
+
+    changes = await sync(box, owui)
+    assert "share documents Policies" in changes and "share documents Prices" in changes
+    model = owui.models["front-desk"]
+    assert [k["name"] for k in model["meta"]["knowledge"]] == ["Policies", "Prices"]
+    assert model["meta"]["knowledge"][0] == {
+        "type": "collection", "id": policies, "name": "Policies",
+        "description": "About Policies",
+    }  # fmt: skip
+    assert model["params"] == {"function_calling": "legacy"}, "search on every question"
+    assert owui.collection_grants(policies) == {
+        ("user", "u-kim", "read"), ("group", "Front office", "write"),
+        ("group", "Front office", "read"), ("group", "Admins", "read"),
+    }  # fmt: skip
+    assert owui.collection_grants(prices) == {
+        ("group", "Front office", "read"), ("group", "Admins", "read"),
+    }  # fmt: skip
+    assert owui.collection_grants(untouched) == set()
+    assert set((await granted(box))[policies]) == {front_office, owui.group_by_name("Admins")["id"]}
+    assert owui.models["assistant"]["params"] == {}, "plain models keep the default mode"
+
+    assert await sync(box, owui) == [], "nothing changed: nothing to do"
+
+    # Untick Policies: boxd takes back only its own sharing.
+    await admin.put(f"/api/ui/assistants/{a['id']}", json={
+        **FRONT_DESK, "group_ids": [group["id"]], "collections": [prices],
+    })  # fmt: skip
+    await sync(box, owui)
+    assert [k["id"] for k in owui.models["front-desk"]["meta"]["knowledge"]] == [prices]
+    assert owui.collection_grants(policies) == {
+        ("user", "u-kim", "read"), ("group", "Front office", "write"),
+    }  # fmt: skip
+    assert policies not in await granted(box)
+
+    # Turned off: no documents shared for it any more.
+    await admin.put(f"/api/ui/assistants/{a['id']}", json={
+        **FRONT_DESK, "group_ids": [group["id"]], "collections": [prices], "enabled": False,
+    })  # fmt: skip
+    await sync(box, owui)
+    assert owui.collection_grants(prices) == set()
+    assert await granted(box) == {}
+
+
+async def test_owner_sharing_is_kept_when_documents_are_removed(box, admin, owui):
+    group = (await admin.post("/api/ui/groups", json={"name": "Billing"})).json()
+    await sync(box, owui)
+    billing = owui.group_by_name("Billing")["id"]
+    kid = owui.add_collection("Rates", grants=[grant(billing)])  # the owner shared it already
+    a = (await admin.post("/api/ui/assistants", json={
+        **FRONT_DESK, "group_ids": [group["id"]], "collections": [kid],
+    })).json()  # fmt: skip
+    await sync(box, owui)
+    assert owui.collection_grants(kid) == {
+        ("group", "Billing", "read"),
+        ("group", "Admins", "read"),
+    }
+    assert await granted(box) == {kid: [owui.group_by_name("Admins")["id"]]}, "only what boxd added"
+    await admin.delete(f"/api/ui/assistants/{a['id']}")
+    await sync(box, owui)
+    assert owui.collection_grants(kid) == {("group", "Billing", "read")}, "the owner's stays"
+
+
+async def test_renamed_and_deleted_collections(box, admin, owui):
+    kids = [owui.add_collection(n) for n in ("A", "B", "C")]  # more than one page
+    await admin.post("/api/ui/assistants", json={**FRONT_DESK, "collections": kids})
+    await sync(box, owui)
+    assert [k["name"] for k in owui.models["front-desk"]["meta"]["knowledge"]] == ["A", "B", "C"]
+
+    owui.knowledge[kids[0]]["name"] = "Z"  # renamed in Chat
+    del owui.knowledge[kids[1]]  # deleted in Chat
+    assert "update model front-desk" in await sync(box, owui)
+    assert [k["name"] for k in owui.models["front-desk"]["meta"]["knowledge"]] == ["C", "Z"]
+    assert set(await granted(box)) == {kids[0], kids[2]}
+
+    for kid in (kids[0], kids[2]):
+        del owui.knowledge[kid]
+    await sync(box, owui)
+    model = owui.models["front-desk"]
+    assert model["meta"]["knowledge"] is None and model["params"] == {}
+    assert await granted(box) == {}
+    stored = (await admin.get("/api/ui/assistants")).json()[0]["collections"]
+    assert stored == sorted(kids), "the control panel shows them as deleted until unticked"
+
+
+async def test_sharing_is_remembered_when_the_sync_fails(box, admin, owui):
+    kid = owui.add_collection("Rates")
+    await admin.post("/api/ui/assistants", json={**FRONT_DESK, "collections": [kid]})
+    real = owui.handle
+
+    def fail_on_models(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/models/model/update":
+            return httpx.Response(500, json={"detail": "boom"})
+        return real(request)
+
+    owui.handle = fail_on_models
+    with pytest.raises(Exception, match="500"):
+        await sync(box, owui)
+    assert set(await granted(box)) == {kid}, "shared before the failure: remembered"
+
+
+async def test_collections_for_the_documents_picker(box, admin, owui, monkeypatch):
+    # Chat not running (the test box has no Open WebUI): a plain message.
+    r = await admin.get("/api/ui/assistants/collections")
+    assert r.status_code == 200
+    assert r.json()["collections"] == [] and "isn't running" in r.json()["error"]
+
+    for name in ("prices", "Policies", "Old"):
+        owui.add_collection(name)
+    fake = OpenWebUISync(box.app.state.settings, box.db, owui.transport())
+    monkeypatch.setattr(box.app.state, "owui_sync", fake)
+    r = await admin.get("/api/ui/assistants/collections")
+    body = r.json()
+    assert body["error"] is None
+    assert [c["name"] for c in body["collections"]] == ["Old", "Policies", "prices"]
+    assert body["collections"][0] == {
+        "id": body["collections"][0]["id"], "name": "Old", "description": "About Old",
+        "owner": "Pat", "files": 3,
+    }  # fmt: skip
+    assert owui.signins[-1]["x-box-user-email"] == SERVICE_EMAIL
+
+    staff = await box.login_as("staff@box.test")
+    assert (await staff.get("/api/ui/assistants/collections")).status_code == 403
+    await staff.aclose()

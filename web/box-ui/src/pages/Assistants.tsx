@@ -7,6 +7,7 @@ import {
   type AssistantInput,
   type BaseModels,
   type BoxInfo,
+  type Collections,
   type Group,
   type ModelSettings,
   type Usage,
@@ -83,6 +84,69 @@ export function BaseModelSelect({
   );
 }
 
+/** Checkboxes: which of Chat's document collections an assistant answers from. */
+export function DocumentChecks({
+  value,
+  onChange,
+}: {
+  value: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  const [found, setFound] = useState<Collections | null>(null);
+  const load = useCallback(() => {
+    setFound(null);
+    api.collections().then(setFound, (e: Error) => setFound({ collections: [], error: e.message }));
+  }, []);
+  useEffect(load, [load]);
+  const toggle = (id: string, on: boolean) => onChange(on ? [...value, id] : value.filter((v) => v !== id));
+  const known = new Set(found?.collections.map((c) => c.id));
+  const gone = found && !found.error ? value.filter((id) => !known.has(id)) : [];
+  return (
+    <>
+      <p className="muted small-text">
+        The assistant searches these on every question and answers from them, with sources. Add and change
+        documents in Chat (Workspace → Knowledge). Ticking a collection lets the groups below read it in Chat.
+        Apps using the API get the instructions only, not the documents.{" "}
+        <button type="button" className="link small-text" onClick={load}>
+          Refresh list
+        </button>
+      </p>
+      {!found && <p className="muted small-text">Looking for documents in Chat…</p>}
+      {found?.error && (
+        <p className="bad small-text">
+          {found.error}
+          {value.length > 0 && ` It uses ${value.length} collection${value.length === 1 ? "" : "s"}, kept as they are.`}
+        </p>
+      )}
+      {found && !found.error && !found.collections.length && (
+        <p className="muted small-text">No document collections in Chat yet.</p>
+      )}
+      {found && found.collections.length + gone.length > 0 && (
+        <div className="checks">
+          {found.collections.map((c) => (
+            <label key={c.id} className="check" title={c.description || undefined}>
+              <input type="checkbox" checked={value.includes(c.id)} onChange={(e) => toggle(c.id, e.target.checked)} />
+              {c.name}{" "}
+              <span className="muted">
+                ({[c.files !== null && `${c.files} file${c.files === 1 ? "" : "s"}`, c.owner && `by ${c.owner}`]
+                  .filter(Boolean)
+                  .join(", ")}
+                )
+              </span>
+            </label>
+          ))}
+          {gone.map((id) => (
+            <label key={id} className="check">
+              <input type="checkbox" checked onChange={() => toggle(id, false)} />
+              <span className="bad">Deleted in Chat</span> <code>{id.slice(0, 8)}</code>
+            </label>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 /** Totals for the last 30 days, with a bar per day (no names: SPEC §13.2). */
 export function UsageCell({ usage, noun }: { usage: Usage | undefined; noun: [string, string] }) {
   if (!usage || !usage.calls) {
@@ -151,6 +215,7 @@ const EMPTY: AssistantInput = {
   welcome: "",
   starters: [],
   group_ids: [],
+  collections: [],
   enabled: true,
   model_settings: NO_MODEL_SETTINGS,
 };
@@ -231,6 +296,11 @@ export function Assistants({ info }: { info: BoxInfo }) {
                 <td>
                   <b>{a.name}</b> <code>{a.slug}</code>
                   {!a.enabled && <span className="badge plain">off</span>}
+                  {a.collections.length > 0 && (
+                    <div className="muted small-text">
+                      Answers from {a.collections.length} document collection{a.collections.length === 1 ? "" : "s"}
+                    </div>
+                  )}
                 </td>
                 <td>{a.base_model}</td>
                 <td>{groupNames(groups, a.group_ids)}</td>
@@ -367,6 +437,10 @@ function AssistantEditor({
             }}
           />
         ))}
+      </fieldset>
+      <fieldset>
+        <legend>Documents (optional)</legend>
+        <DocumentChecks value={a.collections} onChange={(collections) => set({ collections })} />
       </fieldset>
       <fieldset>
         <legend>Who can use it</legend>

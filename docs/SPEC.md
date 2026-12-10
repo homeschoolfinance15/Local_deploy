@@ -1,6 +1,6 @@
 # Remote Deploy — Product & Technical Spec (v1)
 
-Status: milestones 1-8 built (forms since removed); milestone 8 follow-ups: model settings and usage per assistant done (§13.2); milestone 9 in progress: the operator's catalog and GGUF upload done (§8.4, §14.1); the lab is postponed; Ubuntu USB and AMD GPUs next. Last updated: 2026-12-09 (GGUF upload on the box; operator catalog synced to boxes; forms removed; model settings and usage per assistant, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
+Status: milestones 1-8 built (forms since removed); milestone 8 follow-ups: model settings, usage and documents per assistant done (§13.2); milestone 9 in progress: the operator's catalog and GGUF upload done (§8.4, §14.1); the lab is postponed; Ubuntu USB and AMD GPUs next. Last updated: 2026-12-09 (assistants with documents, §13.2; GGUF upload on the box; operator catalog synced to boxes; forms removed; model settings and usage per assistant, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
 Internals (modules, schemas, algorithms): see [ARCHITECTURE.md](ARCHITECTURE.md).
 Placeholders: `<domain>` = the operator's company domain (e.g. `yourco.com`).
 
@@ -459,6 +459,14 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 - Off, or deleted: not served (404), gone from Chat and from My assistants. The Models page refuses to remove a model an assistant uses.
 - Assistants answer chat completions only (`/v1/completions` and `/v1/embeddings` → 400).
 
+**Documents** (assistants that answer from the office's own files: price lists, procedures, policies; added 2026-12-09)
+- Documents live in Chat as Open WebUI **knowledge collections**. An admin or Power user uploads them there (Workspace → Knowledge), e.g. a collection "Office policies". Text extraction, embeddings (alias `embed`, through `boxd`) and the index are Chat's own (§13.1).
+- On an assistant's page, **Documents** lists every collection in Chat (name, number of files, owner; the admin sees them all, including ones a Power user kept to themselves) and the admin ticks the ones it uses (at most 20). The control panel only picks collections; files are managed in Chat. A collection deleted in Chat shows as "Deleted in Chat" until it's unticked; it's simply left out meanwhile. If Chat isn't running, the page says so and keeps the assistant's collections as they are.
+- In Chat, the assistant **searches its collections on every question** and answers from them, citing its sources (Open WebUI's "legacy" retrieval: the passages go into the prompt; the alternative, letting the model decide when to call a search tool, is skipped by small models).
+- Open WebUI only searches a collection for people who may read it, so **ticking a collection shares it read-only with the assistant's groups** (and "Admins"). They can then also see it in Chat (e.g. pick it with `#`). The sync takes back only the sharing it added itself when it's no longer needed (collection unticked, group removed, assistant off or deleted); sharing the owner set up stays as it is.
+- **Chat only.** Apps calling `/v1` with the assistant's name get its instructions and settings, not its documents (the search happens in Open WebUI).
+- Verified with Open WebUI 0.14.0 and Ollama 0.40.21 (qwen2.5 0.5B, all-minilm) on 2026-12-09: a locked-down staff member asked the assistant a question only the document answers and got the right answer with the collection as its source, every call (embeddings included) through `boxd`. With the model left to decide (Open WebUI's default), the same model didn't search and made an answer up.
+
 **Forms were removed** (2026-12-09). Milestone 8 also had *forms*: fill-in pages (fields + a prompt template) that sent one request to a model. They were dropped as complexity the product doesn't need: assistants in Chat cover the same work. An update removes them from a box (database migration 0007); traces of past form runs stay in Training data under the built-in app "Forms".
 
 **Usage** (on the Assistants admin page)
@@ -471,7 +479,7 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 **Keeping Chat in line with the control panel** (Open WebUI sync)
 - The control panel is the **source of truth**. `boxd` keeps Open WebUI's groups, group members, group permissions, default models and model sharing equal to it, through a **hidden service admin** account in Open WebUI: `boxd` signs in over Open WebUI's private unix socket with the trusted headers and role `admin` (`box-service@box.invalid`). No person ever becomes an Open WebUI admin: the chat gate always sends role `user`, and control-panel accounts can't use the `.invalid` domain.
 - It runs at start, right after every change that matters (groups, members, users, roles, assistants), and every 10 minutes; failures retry with back-off, and Chat not running yet is normal.
-- What it sets: an Open WebUI group per control-panel group, plus "Admins" (the control-panel admins); members (people who have opened Chat at least once; others get their groups at their first visit); permissions (Power users: everything above; other groups: nothing added); each group's default model (Power users: `assistant`; other groups: their first assistant); a model entry for each chat alias and each assistant (name, welcome text, starter questions), shared read-only with the right groups ("Admins" always). Entries for deleted assistants and groups that aren't in the control panel are removed.
+- What it sets: an Open WebUI group per control-panel group, plus "Admins" (the control-panel admins); members (people who have opened Chat at least once; others get their groups at their first visit); permissions (Power users: everything above; other groups: nothing added); each group's default model (Power users: `assistant`; other groups: their first assistant); a model entry for each chat alias and each assistant (name, welcome text, starter questions, documents), shared read-only with the right groups ("Admins" always); read-only sharing of each assistant's document collections with the same groups (Documents, above). Entries for deleted assistants and groups that aren't in the control panel are removed.
 - The chat gate also sends **`X-Box-User-Groups`** (`WEBUI_AUTH_TRUSTED_GROUPS_HEADER`): `Everyone` plus the person's groups. Open WebUI applies it at sign-in. "Everyone" is never a real group; it's there because an empty header would leave old memberships in place. A group change also reaches people who are already signed in to Chat, through the admin API (takes effect on their existing session).
 - Open WebUI settings (§13.1): `BYPASS_MODEL_ACCESS_CONTROL=false`; the default user permissions are the **strictest** level (Workspace off, code interpreter off, sharing extras off), because Open WebUI combines a person's permissions most-permissive-wins: groups can only add. The full set moved to the Power users group.
 
@@ -482,7 +490,7 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 - **Only the client's admin builds assistants.** Templates pushed by the operator from the Command Center come later.
 - **Office network only.** Reaching assistants from home is out of scope (§7.7).
 
-**Later:** assistants with documents (knowledge/RAG: an Open WebUI knowledge collection shared the same way, or document search in `boxd`; the data model keeps a place for it, ARCHITECTURE §3.4, and it is untested), operator templates. (Model settings and usage per assistant: added 2026-12-09.)
+**Later:** operator templates; documents for apps on `/v1` too (would need document search in `boxd`). (Model settings, usage and documents per assistant: added 2026-12-09.)
 
 ---
 
