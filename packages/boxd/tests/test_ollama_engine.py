@@ -3,6 +3,7 @@
 Response shapes were checked against a real Ollama 0.40.21.
 """
 
+import hashlib
 import json
 
 import httpx
@@ -152,3 +153,71 @@ async def test_capabilities_cached_and_delete(engine, calls):
     with pytest.raises(EngineError) as e:
         await engine.delete("missing:1b")
     assert e.value.status == 404
+
+
+def blob_ollama(blobs: dict[str, bytes], calls: list[str]) -> httpx.MockTransport:
+    """Ollama's blob + create endpoints: a blob must be uploaded before create uses it."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(f"{req.method} {req.url.path}")
+        if req.url.path.startswith("/api/blobs/"):
+            digest = req.url.path.rsplit("/", 1)[-1]
+            if req.method == "HEAD":
+                return httpx.Response(200 if digest in blobs else 404)
+            if "sha256:" + hashlib.sha256(req.content).hexdigest() != digest:
+                return httpx.Response(400, json={"error": "digest mismatch"})
+            blobs[digest] = req.content
+            return httpx.Response(201)
+        if req.url.path == "/api/create":
+            body = json.loads(req.content)
+            assert body["stream"] is True and body["model"] == "mine:v1"
+            digest = body["files"]["model.gguf"]
+            if digest not in blobs:
+                lines = [{"error": f"blob {digest} not found"}]
+            elif not blobs[digest].startswith(b"GGUF"):
+                lines = [{"status": "parsing GGUF"}, {"error": "invalid file magic"}]
+            else:
+                lines = [{"status": "parsing GGUF"}, {"status": "writing manifest"}]
+                lines.append({"status": "success"})
+            ndjson = b"".join(json.dumps(x).encode() + b"\n" for x in lines)
+            return httpx.Response(200, stream=httpx.ByteStream(ndjson))
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+async def test_create_from_file(tmp_path):
+    data = b"GGUF" + b"\0" * 3_000_000
+    path = tmp_path / "m.gguf"
+    path.write_bytes(data)
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    blobs: dict[str, bytes] = {}
+    calls: list[str] = []
+    engine = OllamaEngine(transport=blob_ollama(blobs, calls))
+    events = [p async for p in engine.create_from_file("mine:v1", path, digest)]
+    assert blobs[digest] == data
+    assert calls == [f"HEAD /api/blobs/{digest}", f"POST /api/blobs/{digest}", "POST /api/create"]
+    copies = [e for e in events if e.status == "copying"]
+    assert copies[-1].completed == copies[-1].total == len(data)
+    assert [e.status for e in events if e.status != "copying"] == [
+        "parsing GGUF",
+        "writing manifest",
+        "success",
+    ]
+    assert all(e.digest is None for e in events if e.status != "copying")
+
+    # Ollama already has the blob (e.g. a retry): no second copy.
+    calls.clear()
+    _ = [p async for p in engine.create_from_file("mine:v1", path, digest)]
+    assert calls == [f"HEAD /api/blobs/{digest}", "POST /api/create"]
+
+    bad = tmp_path / "bad.gguf"
+    bad.write_bytes(b"nope")
+    bad_digest = "sha256:" + hashlib.sha256(b"nope").hexdigest()
+    with pytest.raises(EngineError, match="invalid file magic"):
+        async for _ in engine.create_from_file("mine:v1", bad, bad_digest):
+            pass
+    with pytest.raises(EngineError, match="digest mismatch"):
+        async for _ in engine.create_from_file("mine:v1", bad, "sha256:" + "0" * 64):
+            pass
+    await engine.aclose()

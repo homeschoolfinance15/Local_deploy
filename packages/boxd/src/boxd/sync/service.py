@@ -2,7 +2,8 @@
 
 - config loop: ``GET /device/config`` every 5 min with an ETag; applies safe fields
   (``state.apply_config``). Also tells the CC the boxd version and whether health sharing
-  is on, so it can show "Reporting off".
+  is on, so it can show "Reporting off". When the config's ``catalog_version`` differs
+  from the box's catalog, fetches ``GET /device/catalog`` and hands it to ``on_catalog``.
 - heartbeat loop: ``POST /device/heartbeat`` every 60 s, only while health sharing is on.
 
 Both run only when ``cc_url`` is set and ``data/device.json`` exists (the box is enrolled).
@@ -15,6 +16,7 @@ import asyncio
 import logging
 import random
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
@@ -22,6 +24,7 @@ from typing import Any
 import httpx
 
 from boxd import __version__
+from boxd.addons.registry import list_addons
 from boxd.db import Database
 from boxd.db.kv import get_setting
 from boxd.engines.base import Engine, EngineError
@@ -31,8 +34,11 @@ from boxd.settings import Settings
 from boxd.sync import state
 from boxd.sync.identity import DeviceIdentity, load_identity
 from boxd.system.metrics import disk_usage, lan_ip, nvidia_usage, uptime_s
+from remote_deploy_shared.catalog import Catalog
 from remote_deploy_shared.client import DeviceAPIError, DeviceClient, DeviceRevoked
 from remote_deploy_shared.device import (
+    MAX_ADDONS,
+    AddonHeartbeat,
     ComponentVersions,
     Heartbeat,
     LoadedModel,
@@ -73,6 +79,7 @@ class SyncService:
         stats: GatewayStats,
         transport: httpx.AsyncBaseTransport | None = None,
         manager: Any = None,  # ManagerClient | DevManager: tunnel + support access status
+        catalog: Catalog | None = None,  # the box's current catalog (stored or seed)
     ):
         self.settings = settings
         self.manager = manager
@@ -81,6 +88,8 @@ class SyncService:
         self.hardware = hardware
         self.stats = stats
         self.transport = transport
+        self.catalog = catalog
+        self.on_catalog: Callable[[Catalog], None] | None = None
         self._client: DeviceClient | None = None
         self._identity: DeviceIdentity | None = None
         self._tasks: list[asyncio.Task] = []
@@ -211,6 +220,28 @@ class SyncService:
             log.info("config v%s from the Command Center", config.config_version)
             if changed:
                 log.info("applied Command Center defaults: %s", ", ".join(changed))
+        return await self.sync_catalog(client)
+
+    async def sync_catalog(self, client: DeviceClient) -> float:
+        """Fetch the CC's catalog if the config names a version the box doesn't have."""
+        async with self.db.session() as session:
+            config = await state.current_config(session)
+        wanted = config.catalog_version if config else None
+        if not wanted or (self.catalog is not None and self.catalog.version == wanted):
+            return CONFIG_INTERVAL
+        try:
+            catalog = await client.catalog()
+        except (DeviceAPIError, ValueError) as e:
+            self._failures += 1
+            self._failed(f"catalog: {_error_message(e)}")
+            return backoff(self._failures)
+        async with self.db.session() as session:
+            await state.set_state(session, state.CATALOG, catalog.model_dump(mode="json"))
+            await session.commit()
+        self.catalog = catalog
+        if self.on_catalog is not None:
+            self.on_catalog(catalog)
+        log.info("model catalog %s from the Command Center", catalog.version)
         return CONFIG_INTERVAL
 
     async def send_heartbeat(self) -> bool:
@@ -257,6 +288,10 @@ class SyncService:
             engine_ok, engine_error = False, e.message
         async with self.db.session() as session:
             defaults = {a.name: a.model for a in await list_aliases(session)}
+            addons = [
+                AddonHeartbeat(id=a.id, version=a.version, status=a.status)
+                for a in await list_addons(session)
+            ][:MAX_ADDONS]
         vm = psutil.virtual_memory()
         disk_total, disk_used = disk_usage(s.data_dir)
         gpus = (
@@ -295,6 +330,7 @@ class SyncService:
             lan_ip=lan_ip(),
             tunnel=tunnel,
             support_access=support,
+            addons=addons,
         )
 
     # ── loops ────────────────────────────────────────────────────────────────

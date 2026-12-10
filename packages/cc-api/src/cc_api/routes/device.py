@@ -8,6 +8,7 @@ Auth: ``Authorization: Bearer <device token>`` (except enroll). Every request ca
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cc_api import catalog as cc_catalog
 from cc_api import fleet, provisioning, releases
 from cc_api.db import utcnow
 from cc_api.db.tables import Box, BoxConfigRow, Client
@@ -82,7 +83,8 @@ async def enroll(
         raise error(429, "rate_limited", "Too many new machines from this network. Try later.")
     state = request.app.state
     try:
-        resp = await provisioning.enroll(session, body, state.catalog, state.remote_access)
+        catalog = await cc_catalog.published(session)
+        resp = await provisioning.enroll(session, body, catalog, state.remote_access)
         await session.commit()
     except provisioning.ProvisioningError as e:
         if e.status not in (401, 404):
@@ -157,7 +159,7 @@ async def progress(
 async def _device_config(session: AsyncSession, request: Request, box: Box) -> DeviceConfig:
     row = await session.get(BoxConfigRow, box.id)
     client = await session.get(Client, box.client_id) if box.client_id else None
-    version = await provisioning.catalog_version(session, request.app.state.catalog)
+    version = await cc_catalog.version(session)
     return provisioning.device_config(box, row, client, version)
 
 
@@ -183,6 +185,26 @@ async def config(
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
     return cfg
+
+
+@router.get("/catalog")
+async def catalog(
+    request: Request,
+    response: Response,
+    box: Box = Depends(device_box),
+    session: AsyncSession = Depends(db_session),
+):
+    """The published model catalog. The ETag is its version, which boxes also see in
+    their config's ``catalog_version``. Fetching it is how the CC learns a box has it."""
+    published = await cc_catalog.published(session)
+    box.versions = {**box.versions, "catalog": published.version}
+    box.last_seen_at = utcnow()
+    await session.commit()
+    etag = '"' + published.version + '"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+    return published
 
 
 @router.post("/heartbeat")

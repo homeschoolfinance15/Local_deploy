@@ -95,6 +95,9 @@ async function copyText(text: string): Promise<boolean> {
     // No clipboard API (plain http) or permission denied: try a selection copy.
     const t = document.createElement("textarea");
     t.value = text;
+    t.setAttribute("readonly", ""); // no on-screen keyboard on phones
+    t.style.position = "fixed"; // off-screen, so the page doesn't jump
+    t.style.top = "-1000px";
     document.body.appendChild(t);
     try {
       t.select();
@@ -109,6 +112,8 @@ async function copyText(text: string): Promise<boolean> {
 
 export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   return (
     <button
       type="button"
@@ -116,7 +121,8 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
       onClick={async () => {
         const ok = await copyText(text);
         setState(ok ? "copied" : "failed");
-        setTimeout(() => setState("idle"), ok ? 1500 : 5000);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setState("idle"), ok ? 1500 : 5000);
       }}
     >
       {state === "copied" ? "Copied" : state === "failed" ? "Copy failed — select and copy it manually" : label}

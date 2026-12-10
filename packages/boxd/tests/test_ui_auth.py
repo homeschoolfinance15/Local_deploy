@@ -198,8 +198,8 @@ async def test_apps_api(box, admin):
     assert (await box.client.post("/v1/chat/completions", json=chat, headers=auth)).is_success
 
     r = await admin.get("/api/ui/apps")
-    assert [a["name"] for a in r.json()] == ["Forms", "Hermes", "My Harness", "Open WebUI"]
-    assert [a["builtin"] for a in r.json()] == [True, False, False, True]
+    assert [a["name"] for a in r.json()] == ["Hermes", "My Harness", "Open WebUI"]
+    assert [a["builtin"] for a in r.json()] == [False, False, True]
     assert all("key" not in a for a in r.json())
 
     assert (await admin.post("/api/ui/apps", json={"name": "Hermes"})).status_code == 400

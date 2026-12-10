@@ -43,6 +43,10 @@ async def test_env_file_written_at_startup(box, settings):
         "ENABLE_DIRECT_CONNECTIONS": "false",
         "ENABLE_SIGNUP": "false",
         "ENABLE_API_KEYS": "false",
+        # Admins are Open WebUI admins, but other people's chats stay private:
+        "ENABLE_ADMIN_CHAT_ACCESS": "false",
+        "ENABLE_ADMIN_EXPORT": "false",
+        "BYPASS_ADMIN_ACCESS_CONTROL": "true",
         # Features on box-wide; who may use them is per group (Power users, SPEC §13.2):
         "OFFLINE_MODE": "false",
         "ENABLE_WEB_SEARCH": "true",
@@ -233,8 +237,12 @@ def fake_open_webui() -> Starlette:
         """Like Open WebUI 0.14 in trusted-header mode: a token ("owui:<email>" here) of
         another person than the trusted email header is a mismatch."""
         token = request.headers.get("authorization", "").removeprefix("Bearer ")
-        if not token.startswith("owui:"):
+        if not token:
             return JSONResponse({"detail": "Not authenticated"}, 401)
+        if token == "boom":
+            return JSONResponse({"detail": "Internal Server Error"}, 500)
+        if not token.startswith("owui:"):  # expired, or signed with an older secret
+            return JSONResponse({"detail": "Invalid token"}, 401)
         if token.removeprefix("owui:") != request.headers.get("x-box-user-email"):
             return JSONResponse({"detail": "User mismatch. Please sign in again."}, 401)
         return JSONResponse({"email": token.removeprefix("owui:")})
@@ -336,7 +344,7 @@ async def test_gate_forwards_with_identity_headers(box, gate):
         h = seen["headers"]
         assert h["x-box-user-email"] == "owner@acme.test"
         assert h["x-box-user-name"] == "owner"
-        assert h["x-box-user-role"] == "user", "admins are plain users in Open WebUI"
+        assert h["x-box-user-role"] == "admin", "control-panel admins are Chat admins"
         # Always "Everyone" (an empty header would keep old memberships), plus "Admins".
         assert h["x-box-user-groups"] == "Everyone,Billing,Admins"
         assert h["cookie"] == "token=owui-jwt", "the boxd session cookie is not passed on"
@@ -357,10 +365,69 @@ async def test_gate_forwards_with_identity_headers(box, gate):
         assert "accept-encoding" not in seen and "user-agent" not in seen
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "why"),
+    [
+        ("POST", "/openai/config/update", "around it"),
+        ("POST", "/openai/verify", "around it"),
+        ("POST", "/ollama/api/pull", "around it"),
+        ("POST", "/api/v1/configs/connections", "around it"),
+        ("POST", "/api/v1/configs/tool_servers", "around it"),
+        ("POST", "/api/v1/configs/import", "around it"),
+        ("POST", "/api/v1/audio/config/update", "around it"),
+        ("POST", "/api/v1/images/config/update", "around it"),
+        ("POST", "/api/v1/retrieval/config/update", "around it"),
+        ("POST", "/api/v1/retrieval/reset/db", "around it"),
+        ("POST", "/api/v1/pipelines/add", "around it"),
+        ("POST", "/api/v1/machines/ssh", "around it"),
+        ("POST", "/api/v1/auths/add", "control panel"),
+        ("POST", "/api/v1/auths/admin/config", "control panel"),
+        ("POST", "/api/v1/users/default/permissions", "control panel"),
+        ("POST", "/api/v1/users/u-1/update", "control panel"),
+        ("DELETE", "/api/v1/users/u-1", "control panel"),
+        ("POST", "/api/v1/groups/create", "control panel"),
+        ("POST", "/api/v1/groups/id/g-1/users/add", "control panel"),
+        ("GET", "/api/v1/evaluations/feedbacks/all/export", "private"),
+        ("GET", "/api/v1/evaluations/feedbacks/list", "private"),
+        ("GET", "/api/v1/analytics/users", "private"),
+    ],
+)
+async def test_gate_refuses_locked_admin_changes(box, gate, method, path, why):
+    addr, upstream = gate
+    token = await session_token(box, "owner@acme.test", role="admin")
+    async with running(fake_open_webui(), **upstream), httpx.AsyncClient() as c:
+        r = await c.request(
+            method, f"http://{addr}{path}", headers={"Cookie": f"box_session={token}"}
+        )
+        assert r.status_code == 403, "refused by the gate, never forwarded"
+        assert why in r.json()["detail"]
+
+
+async def test_gate_forwards_what_admins_and_power_users_keep(box, gate):
+    addr, upstream = gate
+    token = await session_token(box, "owner@acme.test", role="admin")
+    async with running(fake_open_webui(), **upstream), httpx.AsyncClient() as c:
+        for method, path in [
+            ("POST", "/api/chat/completions"),
+            ("GET", "/api/v1/configs/connections"),  # reading the settings page
+            ("POST", "/api/v1/users/user/settings/update"),  # one's own settings
+            ("POST", "/api/v1/groups/id/g-1/users"),  # listing a group's members
+            ("POST", "/api/v1/functions/create"),  # admin Functions
+            ("POST", "/api/v1/knowledge/create"),
+            ("POST", "/api/v1/retrieval/process/file"),
+            ("POST", "/api/v1/models/create"),
+            ("GET", "/api/v1/evaluations/feedbacks/user"),  # one's own ratings
+            ("GET", "/api/v1/analytics/summary"),  # totals
+        ]:
+            r = await c.request(method, f"http://{addr}{path}",
+                                headers={"Cookie": f"box_session={token}"})  # fmt: skip
+            assert r.status_code == 200 and r.json()["path"] == path, path
+
+
 async def test_gate_signout_ends_box_session(box, gate):
     addr, upstream = gate
     token = await session_token(box, "owner@acme.test")
-    headers = {"Cookie": f"box_session={token}"}
+    headers = {"Cookie": f"box_session={token}", "Authorization": "Bearer owui:owner@acme.test"}
     async with running(fake_open_webui(), **upstream), httpx.AsyncClient() as c:
         r = await c.post(f"http://{addr}/api/v1/auths/signout", headers=headers)
         assert r.status_code == 200
@@ -396,6 +463,34 @@ async def test_gate_signout_of_someone_elses_chat_keeps_box_session(box, gate):
         r = await c.post(url, headers=own)
         assert any(c.startswith("box_session") for c in r.headers.get_list("set-cookie"))
         assert (await c.get(f"http://{addr}/x", headers=own)).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [None, "Bearer expired-or-old-secret", "Bearer boom"],
+    ids=["no-token", "stale-token", "check-fails"],
+)
+async def test_gate_signout_with_unconfirmed_chat_session_keeps_box_session(
+    box, gate, authorization
+):
+    """Regression: Open WebUI signs a browser out by itself when its token has expired or
+    no longer verifies (e.g. after a restart). Only a sign-out Open WebUI confirms as this
+    same person's ends the box login; anything else must leave it alone."""
+    addr, upstream = gate
+    token = await session_token(box, "owner@acme.test")
+    headers = {"Cookie": f"box_session={token}"}
+    if authorization:
+        headers["Authorization"] = authorization
+    async with running(fake_open_webui(), **upstream), httpx.AsyncClient() as c:
+        r = await c.post(f"http://{addr}/api/v1/auths/signout", headers=headers)
+        assert r.status_code == 200, "the Chat sign-out itself still goes through"
+        assert any(c.startswith("token=") for c in r.headers.get_list("set-cookie"))
+        assert not any(c.startswith("box_session") for c in r.headers.get_list("set-cookie"))
+        assert (await c.get(f"http://{addr}/x", headers=headers)).status_code == 200
+    browser = box.new_client()
+    browser.cookies.set("box_session", token)
+    assert (await browser.get("/api/ui/me")).status_code == 200
+    await browser.aclose()
 
 
 async def test_gate_when_open_webui_is_down(box, gate):
@@ -611,4 +706,4 @@ def test_launcher_listens_where_the_env_file_says(tmp_path, socket_mode):
             "*",
         ]
     else:
-        assert out[-4:] == ["--host", "127.0.0.1", "--port", "3001"]
+        assert out[-4:] == ["--host", "127.0.0.1", "--port", "3100"]

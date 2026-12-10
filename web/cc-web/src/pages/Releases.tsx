@@ -65,7 +65,7 @@ export function Releases() {
           Check GitHub now
         </button>
         <form
-          className="row"
+          className="row grow"
           onSubmit={async (e) => {
             e.preventDefault();
             const r = await run(() => api.importRelease(url));
@@ -81,7 +81,7 @@ export function Releases() {
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             required
-            size={48}
+            aria-label="Manifest URL"
           />
           <button className="button" disabled={busy}>
             Import

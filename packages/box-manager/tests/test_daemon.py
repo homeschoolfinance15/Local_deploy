@@ -337,3 +337,24 @@ def test_console_screen_ignores_a_fifo_db(mgr):
     db.parent.mkdir(parents=True)
     os.mkfifo(db)  # would block sqlite's open forever
     assert manager._default_model() is None
+
+
+def test_every_allowed_action_has_a_handler(mgr):
+    from remote_deploy_shared.manager import METHODS
+
+    manager, _, _ = mgr
+    assert all(callable(getattr(manager, m, None)) for m in METHODS)
+
+
+async def test_addon_actions_before_the_runtime(mgr):
+    manager, _, _ = mgr
+
+    async def ask(method, params=None):
+        req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        return await manager.handle(json.dumps(req).encode())
+
+    assert (await ask("addons_status"))["result"] == {"addons": []}
+    r = await ask("addon_restart", {"id": "hello-box"})
+    assert "can't run add-ons yet" in r["error"]["message"]
+    r = await ask("addon_logs", {"id": "../etc"})
+    assert r["error"]["code"] == -32602  # not an add-on id

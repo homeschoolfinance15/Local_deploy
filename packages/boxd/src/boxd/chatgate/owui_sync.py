@@ -1,14 +1,16 @@
-"""Keep Open WebUI's groups, members, permissions, default models and model sharing equal
-to the control panel (SPEC §13.2, ARCHITECTURE §3.9).
+"""Keep Open WebUI's roles, groups, members, permissions, default models, model sharing
+and the assistants' documents equal to the control panel (SPEC §13.2, ARCHITECTURE §3.9).
 
 boxd signs in as a hidden service admin (``box-service@box.invalid``) over Open WebUI's
-private unix socket with the trusted headers and role ``admin``; no person is ever an
-Open WebUI admin. ``desired_state()`` reads box.db; ``reconcile()`` compares it with what
-Open WebUI has and applies only the differences. ``OpenWebUISync`` runs it at start,
-after every relevant change (``request()``) and every 10 minutes, retrying with back-off.
+private unix socket with the trusted headers and role ``admin``. People are Open WebUI
+admins only if they're control-panel admins. ``desired_state()`` reads box.db;
+``reconcile()`` compares it with what Open WebUI has and applies only the differences.
+``OpenWebUISync`` runs it at start, after every relevant change (``request()``) and every
+10 minutes, retrying with back-off.
 """
 
 import asyncio
+import copy
 import logging
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -19,7 +21,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from boxd.assistants import groups as box_groups
-from boxd.assistants.assistants import groups_by_assistant, list_assistants
+from boxd.assistants.assistants import (
+    collections_by_assistant,
+    groups_by_assistant,
+    list_assistants,
+)
 from boxd.chatgate.openwebui import (
     EMAIL_HEADER,
     GROUPS_HEADER,
@@ -28,6 +34,7 @@ from boxd.chatgate.openwebui import (
     ROLE_HEADER,
 )
 from boxd.db import Database
+from boxd.db.kv import get_setting, set_setting
 from boxd.db.tables import Alias, User
 from boxd.settings import Settings
 from remote_deploy_shared import Category
@@ -41,6 +48,12 @@ INTERVAL = 600.0
 RETRY_FIRST = 5.0
 RETRY_MAX = 300.0
 TIMEOUT = httpx.Timeout(30.0)
+# box.db setting: {collection id: [Open WebUI group ids boxd shared it with]}, so boxd takes
+# back only its own sharing, never what the collection's owner set up.
+KNOWLEDGE_GRANTS = "owui_knowledge_grants"
+# Assistants with documents search them on every question (Open WebUI's "legacy" mode)
+# instead of leaving it to the model to call a search tool, which small models often skip.
+DOCUMENTS_PARAMS = {"function_calling": "legacy"}
 
 
 @dataclass
@@ -59,12 +72,15 @@ class ModelSpec:
     description: str
     starters: list[str]
     groups: set[str]  # group names it's shared with (read)
+    knowledge: list[str] = field(default_factory=list)  # Open WebUI collection ids
 
 
 @dataclass
 class Desired:
     groups: dict[str, GroupSpec] = field(default_factory=dict)
     models: dict[str, ModelSpec] = field(default_factory=dict)
+    # KNOWLEDGE_GRANTS as last saved; reconcile() updates it as it shares and unshares.
+    granted: dict[str, list[str]] = field(default_factory=dict)
 
 
 async def desired_state(session: AsyncSession) -> Desired:
@@ -73,12 +89,13 @@ async def desired_state(session: AsyncSession) -> Desired:
     members = await box_groups.all_memberships(session)
     assistants = [a for a in await list_assistants(session) if a.enabled]
     shared_with = await groups_by_assistant(session)
+    collections = await collections_by_assistant(session)
     group_rows = await box_groups.list_groups(session)
     names = {g.id: g.name for g in group_rows}
     plain = [a.name for a in await session.scalars(select(Alias).order_by(Alias.name))
              if a.category == Category.chat]  # fmt: skip
 
-    desired = Desired()
+    desired = Desired(granted=copy.deepcopy(await get_setting(session, KNOWLEDGE_GRANTS)))
     for g in group_rows:
         if g.builtin:  # Power users: the full Chat and the plain model
             permissions, defaults = POWER_USER_PERMISSIONS, plain[:1]
@@ -113,6 +130,7 @@ async def desired_state(session: AsyncSession) -> Desired:
             starters=list(a.starters),
             groups={names[gid] for gid in shared_with.get(a.id, ()) if gid in names}
             | {box_groups.ADMINS},
+            knowledge=collections.get(a.id, []),
         )
     return desired
 
@@ -175,12 +193,30 @@ def _starter_prompts(starters: list[str]) -> list[dict[str, Any]] | None:
     return [{"title": [s, ""], "content": s} for s in starters] or None
 
 
-def _model_differs(current: dict[str, Any], spec: ModelSpec) -> bool:
+def _knowledge(spec: ModelSpec, collections: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The model's ``meta.knowledge``: its collections that still exist in Chat."""
+    found = sorted((collections[c] for c in spec.knowledge if c in collections),
+                   key=lambda c: (c["name"].lower(), c["id"]))  # fmt: skip
+    return [
+        {"type": "collection", "id": c["id"], "name": c["name"],
+         "description": c.get("description") or ""}
+        for c in found
+    ]  # fmt: skip
+
+
+def _model_differs(
+    current: dict[str, Any], spec: ModelSpec, knowledge: list[dict[str, Any]]
+) -> bool:
     meta = current.get("meta") or {}
+    keys = ("type", "id", "name", "description")
+    have = [{k: (item.get(k) or "") for k in keys} for item in meta.get("knowledge") or []]
+    params = DOCUMENTS_PARAMS if knowledge else {}
     return (
         current.get("name") != spec.name
         or (meta.get("description") or "") != spec.description
         or (meta.get("suggestion_prompts") or None) != _starter_prompts(spec.starters)
+        or have != knowledge
+        or (current.get("params") or {}) != params
         or current.get("is_active") is False
     )
 
@@ -196,6 +232,71 @@ def _grant_set(grants: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
     return {(g["principal_type"], g["principal_id"], g["permission"]) for g in grants or []}
 
 
+async def _set_roles(api: "_Api", users: list[dict[str, Any]], admins: set[str]) -> None:
+    """Control-panel admins are Open WebUI admins, everyone else a user (SPEC §13.1). The
+    gate's role header does this at each sign-in; this reaches sessions already open."""
+    for u in users:
+        email = u["email"].lower()
+        want = "admin" if email in admins else "user"
+        if email == SERVICE_EMAIL or u.get("role") == want:
+            continue
+        try:
+            await api.call("POST", f"/api/v1/users/{u['id']}/update", {"role": want})
+        except OpenWebUIError as e:  # e.g. Open WebUI's protected first account
+            log.warning("Can't set a Chat role (applies at their next sign-in): %s", e)
+        else:
+            api.changes.append(f"make a person {want}")
+
+
+async def _list_collections(api: "_Api") -> list[dict[str, Any]]:
+    """Every knowledge collection in Chat (the service admin sees them all), all pages."""
+    out: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        data = await api.call("GET", "/api/v1/knowledge/", params={"page": page})
+        items = data.get("items") or []
+        out += items
+        if not items or len(out) >= data.get("total", 0):
+            return out
+        page += 1
+
+
+async def _share_collections(
+    api: "_Api", desired: Desired, collections: dict[str, dict], group_ids: dict[str, str]
+) -> None:
+    """Each assistant's collections readable by its groups: Open WebUI only searches a
+    collection for people who may read it. boxd takes back only sharing it added itself
+    (``desired.granted``) and never touches the owner's own."""
+    want: dict[str, set[str]] = {}
+    for spec in desired.models.values():
+        for cid in spec.knowledge:
+            want.setdefault(cid, set()).update(group_ids[n] for n in spec.groups if n in group_ids)
+    granted = desired.granted
+    for cid in set(granted) - set(collections):  # deleted in Chat
+        del granted[cid]
+    for cid, c in collections.items():
+        ours, wanted = set(granted.get(cid, ())), want.get(cid, set())
+        current = [_grant_body(g) for g in c.get("access_grants") or []]
+        have = {g["principal_id"] for g in current
+                if g["principal_type"] == "group" and g["permission"] == "read"}  # fmt: skip
+        add, remove = wanted - have, (ours - wanted) & have
+        if add or remove:
+            granted[cid] = sorted(ours | add)  # remembered before Open WebUI has them
+            kept = [g for g in current if not (g["principal_type"] == "group"
+                    and g["permission"] == "read" and g["principal_id"] in remove)]  # fmt: skip
+            await api.change(f"share documents {c['name']}", "POST",
+                             f"/api/v1/knowledge/{cid}/access/update",
+                             {"access_grants": kept + _grants(sorted(add))})  # fmt: skip
+        if mine := (ours & wanted) | add:
+            granted[cid] = sorted(mine)
+        else:
+            granted.pop(cid, None)
+
+
+def _grant_body(grant: dict[str, Any]) -> dict[str, str]:
+    return {k: grant[k] for k in ("principal_type", "principal_id", "permission")}
+
+
 async def reconcile(http: httpx.AsyncClient, desired: Desired) -> list[str]:
     """Bring Open WebUI in line with ``desired``. Returns what was changed."""
     api = _Api(http)
@@ -203,6 +304,7 @@ async def reconcile(http: httpx.AsyncClient, desired: Desired) -> list[str]:
 
     users = (await api.call("GET", "/api/v1/users/all"))["users"]
     user_ids = {u["email"].lower(): u["id"] for u in users}
+    await _set_roles(api, users, desired.groups[box_groups.ADMINS].members)
 
     # Groups: create / update / delete, then members.
     current = {}
@@ -234,6 +336,9 @@ async def reconcile(http: httpx.AsyncClient, desired: Desired) -> list[str]:
                              f"/api/v1/groups/id/{gid}/users/remove",
                              {"user_ids": remove})  # fmt: skip
 
+    collections = {c["id"]: c for c in await _list_collections(api)}
+    await _share_collections(api, desired, collections, group_ids)
+
     # Models: an entry per chat alias and assistant, shared read-only with its groups.
     # Our entries have no base model; people's own Workspace models always have one.
     models = {m["id"]: m for m in await api.call("GET", "/api/v1/models/base")}
@@ -248,15 +353,17 @@ async def reconcile(http: httpx.AsyncClient, desired: Desired) -> list[str]:
             # Creates the entry if it's missing.
             await api.change(f"share model {mid}", "POST", "/api/v1/models/model/access/update",
                              {"id": mid, "name": spec.name, "access_grants": grants})  # fmt: skip
-        if m is None or _model_differs(m, spec):
+        knowledge = _knowledge(spec, collections)
+        if m is None or _model_differs(m, spec, knowledge):
             body = {
                 "id": mid,
                 "name": spec.name,
                 "meta": {
                     "description": spec.description,
                     "suggestion_prompts": _starter_prompts(spec.starters),
+                    "knowledge": knowledge or None,
                 },
-                "params": {},
+                "params": DOCUMENTS_PARAMS if knowledge else {},
                 "access_grants": grants,
                 "is_active": True,
             }
@@ -298,8 +405,32 @@ class OpenWebUISync:
     async def run_once(self) -> list[str]:
         async with self.db.session() as session:
             desired = await desired_state(session)
+        before = copy.deepcopy(desired.granted)
+        try:
+            async with open_webui_client(self.settings, self.transport) as http:
+                return await reconcile(http, desired)
+        finally:  # also after a failure: what was shared so far must be remembered
+            if desired.granted != before:
+                async with self.db.session() as session:
+                    await set_setting(session, KNOWLEDGE_GRANTS, desired.granted)
+                    await session.commit()
+
+    async def collections(self) -> list[dict[str, Any]]:
+        """Chat's knowledge collections, for the assistant page's Documents picker."""
         async with open_webui_client(self.settings, self.transport) as http:
-            return await reconcile(http, desired)
+            api = _Api(http)
+            await api.sign_in()
+            found = await _list_collections(api)
+        return [
+            {
+                "id": c["id"],
+                "name": c["name"],
+                "description": c.get("description") or "",
+                "owner": (c.get("user") or {}).get("name") or (c.get("user") or {}).get("email"),
+                "files": c.get("file_count"),
+            }
+            for c in sorted(found, key=lambda c: (c["name"].lower(), c["id"]))
+        ]
 
     async def _loop(self) -> None:
         delay = INTERVAL

@@ -16,7 +16,13 @@ What and why: [docs/SPEC.md](docs/SPEC.md). How the code is structured: [docs/AR
 | 5. Command Center + provisioning backend: operators (TOTP), clients, boxes, New box wizard, claim codes + USB enrollment key, enrollment, config sync, heartbeats, Fleet view, Tailscale key minting (seam), deploy files | done |
 | 6. box-manager (Linux): `get.sh` + resumable install chain, release manifest, systemd units, admin socket, Access (support SSH grant/revoke, sessions log, client SSH password), Tailscale join, Wi-Fi, always-on, firewall, console status screen, `boxctl` | done |
 | 7. Updates: signed releases from CI (GitHub Releases), CC imports + stages (lab → beta → stable), pins, Update now; box-manager verify/download/backup/switch/health/rollback, self-update; get.sh signature check; What's new | done |
-| 8. Assistants + employee lockdown: groups (Power users), assistants as `boxd` models with access checks, Open WebUI sync (hidden admin, strict defaults, groups header), My assistants home, forms | done |
+| 8. Assistants + employee lockdown: groups (Power users), assistants as `boxd` models with access checks, Open WebUI sync (hidden admin, strict defaults, groups header), My assistants home (forms: removed 2026-12-09) | done |
+| 8 follow-ups (SPEC §13.2): model settings per assistant (temperature, Top P, longest answer); usage per assistant (30 days, totals only); forms removed; assistants with documents (Chat's knowledge collections) | done |
+| 8 follow-ups: operator templates | later |
+| 9. Catalog & lab: operator catalog in the CC (draft/publish, defaults), synced to boxes | done |
+| 9. GGUF upload on the box's Models page | done |
+| 9. Lab verification (lab boxes test catalog models) | postponed |
+| 9. Ubuntu USB, AMD GPUs | next |
 
 ## Layout
 
@@ -31,6 +37,7 @@ deploy/              Command Center hosting: Dockerfile, compose (Postgres, Cadd
 build/bundle.py      self-contained per-platform bundles (boxd, box-manager, open-webui)
 build/release.py     assembles a signed release (manifest.json + bundles; Ollama/Tailscale
                      pinned in build/upstream.toml); build/sign.py = release keys
+build/addon.py       check, pack and seal add-ons (apps for boxes; SPEC §19)
 installer/get.sh     the curl | sh bootstrap; installer/test/ = throwaway Ubuntu container
 build/open-webui/    pinned Open WebUI version, upstream lock, reviewed license files
 dev/                 dev-mode box + CC configs (data goes in dev/<name>/, gitignored), dev runners

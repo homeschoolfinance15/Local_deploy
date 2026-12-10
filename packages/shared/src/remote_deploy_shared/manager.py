@@ -12,9 +12,9 @@ Wire format: one JSON object per line, JSON-RPC 2.0 style:
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from remote_deploy_shared.device import InstallResult, SupportAccess, TunnelStatus, UpdateReport
 
@@ -111,6 +111,46 @@ class Ok(BaseModel):
     message: str = ""
 
 
+# ── add-ons (SPEC §19) ──────────────────────────────────────────────────────
+AddonIdStr = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{1,39}$")]
+ServiceName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,29}$")]
+MAX_ADDON_LOG_LINES = 500
+
+
+class AddonRuntime(BaseModel):
+    """One installed add-on as box-manager runs it."""
+
+    id: AddonIdStr
+    version: str = Field(max_length=48)
+    status: str = Field(max_length=16)  # installing | updating | running | failed | stopped
+    message: str = Field(default="", max_length=500)
+    source: Literal["cc", "local"] = "local"
+    services: dict[ServiceName, str] = Field(default_factory=dict)  # service → unit state
+
+
+class AddonsStatus(BaseModel):
+    addons: list[AddonRuntime] = Field(default_factory=list)
+
+
+class AddonRef(BaseModel):
+    id: AddonIdStr
+
+
+class AddonLogsRequest(BaseModel):
+    id: AddonIdStr
+    service: ServiceName | None = None  # None: every service
+    lines: int = Field(default=200, ge=1, le=MAX_ADDON_LOG_LINES)
+
+
+class AddonLogs(BaseModel):
+    services: dict[ServiceName, str] = Field(default_factory=dict)  # service → last lines
+
+
+class AddonSetEnabled(BaseModel):
+    id: AddonIdStr
+    on: bool
+
+
 # method → (params model or None, result model)
 METHODS: dict[str, tuple[type[BaseModel] | None, type[BaseModel]]] = {
     "status": (None, ManagerStatus),
@@ -123,4 +163,10 @@ METHODS: dict[str, tuple[type[BaseModel] | None, type[BaseModel]]] = {
     # Check in now and apply the release the CC wants, outside the update window. Applies
     # only a signed release the CC already chose: boxctl update --now (SPEC §7.4).
     "update_now": (None, Ok),
+    # Add-ons (SPEC §19.2): what runs, logs, restart, turn off/on. Installing and removing
+    # are boxctl's and the Command Center's, not the control panel's.
+    "addons_status": (None, AddonsStatus),
+    "addon_logs": (AddonLogsRequest, AddonLogs),
+    "addon_restart": (AddonRef, Ok),
+    "addon_set_enabled": (AddonSetEnabled, Ok),
 }

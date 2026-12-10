@@ -10,7 +10,8 @@ streamed answers are teed through ``capture.StreamAssembler`` on their way to th
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from functools import partial
 from typing import Any
 
 import anyio
@@ -24,6 +25,8 @@ from boxd.assistants.assistants import (
     resolve_target,
     with_instructions,
 )
+from boxd.assistants.items import apply_settings
+from boxd.assistants.usage import UsageCounter
 from boxd.auth.api_keys import OPEN_WEBUI_PRESET, authenticate
 from boxd.db import Database
 from boxd.db.tables import App
@@ -143,6 +146,7 @@ class _CallTrace:
         body: dict[str, Any],
         model: str,
         agent: str | None = None,
+        on_done: Callable[[bool], None] | None = None,
     ):
         self.recorder: Recorder = request.app.state.recorder
         self.stats: GatewayStats = request.app.state.gateway_stats
@@ -160,6 +164,7 @@ class _CallTrace:
         }
         if agent and not self.base["agent"]:  # an app's own X-Box-Agent label wins
             self.base["agent"] = agent
+        self.on_done = on_done  # usage counting (assistants): called with ok / not ok
 
     def done(
         self,
@@ -170,6 +175,8 @@ class _CallTrace:
     ) -> None:
         latency = int((time.monotonic() - self._t0) * 1000)
         self.stats.record(latency, ok=status == "ok")
+        if self.on_done is not None:
+            self.on_done(status != "error")  # an answer the person stopped still counts
         if not self.recording:
             return
         if response is not None and self.base["kind"] == "embedding":
@@ -207,16 +214,18 @@ async def _forward(request: Request, app: App, path: str, streamable: bool = Tru
             raise GatewayError(404, e.reason, "model_not_found") from None
         except EngineError as e:
             raise GatewayError(e.status, e.message, e.code) from None
+        person = None
         if app.preset == OPEN_WEBUI_PRESET:
             # Chat names the person (Open WebUI sets the header server-side, and the app key
             # is boxd's own): boxd checks access itself, not only Open WebUI (SPEC §13.2).
             email = request.headers.get("x-openwebui-user-email", "").strip()
             try:
-                await check_chat_access(session, email, target)
+                person = await check_chat_access(session, email, target)
             except AccessDenied as e:
                 raise GatewayError(403, str(e), "model_access_denied") from None
     model = target.model
     agent = None
+    on_done = None
     assistant = target.assistant
     if assistant is not None:
         if path != "/v1/chat/completions":
@@ -227,11 +236,17 @@ async def _forward(request: Request, app: App, path: str, streamable: bool = Tru
         # Open WebUI's background tasks (titles, tags, follow-ups) expect a fixed answer
         # format, so they get the plain model.
         if not capture.is_background(body.get("messages") or []):
-            body = {
-                **body,
-                "messages": with_instructions(body.get("messages"), assistant.instructions),
-            }
-    trace = _CallTrace(request, app, path, body, model, agent)
+            usage: UsageCounter = request.app.state.usage
+            user_id = person.id if person is not None else None
+            on_done = partial(usage.record, "assistant", assistant.id, user_id)
+            body = apply_settings(
+                {
+                    **body,
+                    "messages": with_instructions(body.get("messages"), assistant.instructions),
+                },
+                assistant.model_settings,
+            )
+    trace = _CallTrace(request, app, path, body, model, agent, on_done)
     upstream_body = {**body, "model": model}
     headers = {CALL_ID_HEADER: call_id}
     stream = streamable and bool(body.get("stream"))

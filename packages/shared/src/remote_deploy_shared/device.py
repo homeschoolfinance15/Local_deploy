@@ -307,6 +307,17 @@ class SupportAccess(StrEnum):
     unknown = "unknown"
 
 
+class AddonHeartbeat(BaseModel):
+    """One installed add-on in the heartbeat (SPEC §19.2)."""
+
+    id: clipped(40)
+    version: clipped(48)
+    status: clipped(16)
+
+
+MAX_ADDONS = 100
+
+
 class Heartbeat(BaseModel):
     """``POST /device/heartbeat`` (SPEC §12.2), only while the client shares health info.
 
@@ -334,6 +345,7 @@ class Heartbeat(BaseModel):
     lan_ip: clipped(64) | None = None
     tunnel: TunnelStatus = TunnelStatus.unknown
     support_access: SupportAccess = SupportAccess.unknown
+    addons: list[AddonHeartbeat] = Field(default_factory=list, max_length=MAX_ADDONS)
 
     @property
     def disk_percent(self) -> float:

@@ -123,6 +123,18 @@ class DevManager:
                 if len(params.get("password", "")) < 10:
                     raise ManagerError("The password must be at least 10 characters.")
                 return {"ok": True, "message": "(dev) SSH password changed"}
+            case "addons_status":
+                # Dev boxes run add-ons by hand (a local server registered with `boxd
+                # addons register --dev …`): no containers to report.
+                return {"addons": []}
+            case "addon_logs":
+                return {"services": {"dev": "(dev) No box-manager here: add-on logs show "
+                                            "on a real box.\n"}}  # fmt: skip
+            case "addon_restart":
+                return {"ok": True, "message": f"(dev) {params['id']} restarted"}
+            case "addon_set_enabled":
+                state = "on" if params["on"] else "off"
+                return {"ok": True, "message": f"(dev) {params['id']} turned {state}"}
             case _:
                 return {"ok": True, "message": f"(dev) {method} done"}
 

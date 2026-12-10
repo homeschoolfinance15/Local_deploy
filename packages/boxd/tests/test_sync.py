@@ -25,6 +25,7 @@ class FakeCC:
         self.heartbeats: list[dict] = []
         self.status = 200
         self.raw_config: bytes | None = None
+        self.catalog: bytes | None = None  # GET /device/catalog body
 
     @property
     def etag(self) -> str:
@@ -40,6 +41,8 @@ class FakeCC:
             if request.headers.get("if-none-match") == self.etag:
                 return httpx.Response(304, headers={"ETag": self.etag})
             return httpx.Response(200, json=self.config.model_dump(), headers={"ETag": self.etag})
+        if request.url.path == "/device/catalog" and self.catalog is not None:
+            return httpx.Response(200, content=self.catalog)
         if request.url.path == "/device/heartbeat":
             self.heartbeats.append(json.loads(request.content))
             return httpx.Response(200, json={"config_etag": self.etag})
@@ -281,6 +284,49 @@ async def test_invalid_config_response_is_tracked_as_a_failure(synced):
     fake.raw_config = None
     assert await sync.sync_config() == sync_service.CONFIG_INTERVAL
     assert sync.last_error is None and sync._failures == 0
+
+
+async def test_new_catalog_version_fetches_the_catalog(synced, admin_of):
+    app, fake = synced
+    enroll(app)
+    sync = app.state.sync
+    seed = app.state.catalog
+    fake.config.catalog_version = seed.version
+    await sync.sync_config()
+    assert not any(r.url.path == "/device/catalog" for r in fake.requests)
+
+    # A new version the CC can't serve yet: counted as a failure, retried with backoff.
+    fake.config.catalog_version = "cc-7"
+    assert await sync.sync_config() > sync_service.BACKOFF_BASE * 0.7
+    assert "catalog" in sync.last_error and app.state.catalog is seed
+    # A catalog that fails validation is rejected the same way.
+    fake.catalog = b'{"version": "cc-7", "entries": [], "defaults": {"chat": ["x"]}}'
+    assert await sync.sync_config() != sync_service.CONFIG_INTERVAL
+    assert app.state.catalog is seed
+
+    catalog = seed.model_copy(update={"version": "cc-7", "entries": seed.entries[:3]})
+    catalog = catalog.model_copy(update={"defaults": {}})
+    fake.catalog = catalog.model_dump_json().encode()
+    assert await sync.sync_config() == sync_service.CONFIG_INTERVAL
+    assert sync.last_error is None
+    assert app.state.catalog.version == "cc-7" and len(app.state.catalog.entries) == 3
+    admin = await admin_of(app)
+    models = (await admin.get("/api/ui/models")).json()
+    assert models["catalog_version"] == "cc-7" and len(models["catalog"]) == 3
+    fetches = sum(r.url.path == "/device/catalog" for r in fake.requests)
+    await sync.sync_config()
+    assert sum(r.url.path == "/device/catalog" for r in fake.requests) == fetches
+
+
+async def test_unreadable_stored_catalog_falls_back_to_the_seed(synced):
+    app, _ = synced
+    async with app.state.db.session() as s:
+        await sync_state.set_state(s, sync_state.CATALOG, {"version": "cc-1", "entries": "?"})
+        await s.commit()
+        assert await sync_state.stored_catalog(s) is None
+        await sync_state.set_state(s, sync_state.CATALOG, app.state.catalog.model_dump(mode="json"))
+        await s.commit()
+        assert (await sync_state.stored_catalog(s)).version == app.state.catalog.version
 
 
 def test_backoff_never_overflows():

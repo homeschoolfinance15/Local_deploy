@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cc_api import catalog as cc_catalog
 from cc_api import provisioning
 from cc_api.auth import create_operator, end_sessions, reset_password, temp_password
 from cc_api.db.tables import Operator
@@ -105,7 +106,7 @@ async def cc_settings(request: Request, session: AsyncSession = Depends(db_sessi
         },
         "usb_enrollment_key": await provisioning.usb_key_info(session),
         "support_keys": await provisioning.support_keys(session),
-        "catalog_version": await provisioning.catalog_version(session, state.catalog),
+        "catalog_version": await cc_catalog.version(session),
         "claim_code_days": s.claim_code_days,
         "heartbeat_retention_days": s.heartbeat_retention_days,
     }

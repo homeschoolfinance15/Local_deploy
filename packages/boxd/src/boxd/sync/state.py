@@ -6,18 +6,23 @@ setting on the box. A client's choice is never overridden, so the CC can't turn 
 sharing back on after the client turned it off.
 """
 
+import logging
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from boxd.db.kv import get_setting, set_setting
 from boxd.db.tables import SyncState
+from remote_deploy_shared.catalog import Catalog
 from remote_deploy_shared.device import KNOWN_FLAGS, DeviceConfig
+
+log = logging.getLogger("boxd.sync")
 
 CONFIG = "config"  # last DeviceConfig received (JSON)
 ETAG = "config_etag"
 APPLIED = "applied_settings"  # settings values last applied from the CC
 CLIENT_SET = "client_set_settings"  # settings the client changed on the box
+CATALOG = "catalog"  # the CC's published model catalog, once fetched (JSON)
 
 # DeviceConfig.settings field → box.db settings key
 SETTING_KEYS = {
@@ -72,6 +77,18 @@ async def apply_config(session: AsyncSession, config: DeviceConfig) -> list[str]
 async def current_config(session: AsyncSession) -> DeviceConfig | None:
     raw = await get_state(session, CONFIG)
     return DeviceConfig.model_validate(raw) if raw else None
+
+
+async def stored_catalog(session: AsyncSession) -> Catalog | None:
+    """The catalog last fetched from the CC (None: still on the seed catalog)."""
+    raw = await get_state(session, CATALOG)
+    if not raw:
+        return None
+    try:
+        return Catalog.model_validate(raw)
+    except ValueError:  # written by an older boxd: refetched on the next config check
+        log.warning("stored catalog is unreadable; using the seed catalog")
+        return None
 
 
 def effective_flags(config: DeviceConfig | None) -> dict[str, bool]:

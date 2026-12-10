@@ -16,6 +16,8 @@ DEFAULTS: dict[str, Any] = {
     "open_webui_secret_key": None,
     # What's new: {user id: the release whose notes that admin dismissed}.
     "whats_new_seen": {},
+    # Open WebUI sync: which collections boxd shared with which groups (owui_sync).
+    "owui_knowledge_grants": {},
 }
 
 

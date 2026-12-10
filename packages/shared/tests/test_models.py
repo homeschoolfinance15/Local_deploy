@@ -105,6 +105,17 @@ def test_catalog_lookup_and_suggested_default():
     assert catalog.suggested_default("embed", tiny) is None
 
 
+def test_catalog_rejects_duplicates_and_stray_defaults():
+    with pytest.raises(ValidationError, match="twice"):
+        Catalog(version="t", entries=[_entry("small"), _entry("small:latest")])
+    with pytest.raises(ValidationError, match="not a chat model"):
+        Catalog(version="t", entries=[_entry("small")], defaults={"chat": ["other"]})
+    with pytest.raises(ValidationError, match="not a embed model"):
+        Catalog(version="t", entries=[_entry("small")], defaults={"embed": ["small"]})
+    with pytest.raises(ValidationError):
+        Catalog(version="t", entries=[_entry(f"m{i}") for i in range(301)])
+
+
 def test_model_refs():
     assert is_valid_model_ref("qwen2.5:7b")
     assert is_valid_model_ref("hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M")

@@ -20,17 +20,18 @@ export function Fleet() {
 
   usePoll(() => api.boxes().then((b) => (setBoxes(b), setError(null)), (e: Error) => setError(e.message)), 15000);
 
-  if (!boxes) return <ErrorNote error={error} />;
+  if (!boxes) return error ? <ErrorNote error={error} /> : <p className="muted">Loading…</p>;
   const unassigned = boxes.filter((b) => b.status === "unassigned");
+  // Unassigned machines have their own list above: the counts and filters are about the rest.
+  const assigned = boxes.filter((b) => b.status !== "unassigned");
   const clients = [...new Map(boxes.filter((b) => b.client).map((b) => [b.client!.id, b.client!.name]))];
-  const rows = boxes
-    .filter((b) => b.status !== "unassigned")
+  const rows = assigned
     .filter(FILTERS.find((f) => f.id === filter)!.test)
     .filter((b) => !client || String(b.client?.id) === client);
   const counts = {
-    online: boxes.filter((b) => b.connection === "online" && b.status === "ready").length,
-    offline: boxes.filter((b) => b.connection === "offline").length,
-    alerts: boxes.filter((b) => b.alerts.length).length,
+    online: assigned.filter(FILTERS[2].test).length,
+    offline: assigned.filter(FILTERS[3].test).length,
+    alerts: assigned.filter(FILTERS[1].test).length,
   };
 
   return (
@@ -44,7 +45,7 @@ export function Fleet() {
       <ErrorNote error={error} />
       <p className="stats">
         <span>
-          <b>{boxes.length - unassigned.length}</b> boxes
+          <b>{assigned.length}</b> {assigned.length === 1 ? "box" : "boxes"}
         </span>
         <span>
           <b>{counts.online}</b> online
@@ -104,7 +105,7 @@ export function Fleet() {
       </div>
 
       {rows.length === 0 ? (
-        <p className="muted">{boxes.length ? "No boxes match." : "No boxes yet. Create one with New box."}</p>
+        <p className="muted">{assigned.length ? "No boxes match." : "No boxes yet. Create one with New box."}</p>
       ) : (
         <div className="table-scroll">
           <table className="fleet">
@@ -136,7 +137,7 @@ export function Fleet() {
                   <tr key={b.id} className={b.status === "revoked" ? "dim" : undefined}>
                     <td>
                       <Link to={`/boxes/${b.id}`}>
-                        <b>{b.name}</b>
+                        <b>{b.name ?? b.device_id.slice(0, 8)}</b>
                       </Link>
                       <div className="muted small-text">{b.client?.name}</div>
                     </td>
@@ -193,7 +194,7 @@ export function Fleet() {
 }
 
 function label(v: string): string {
-  return v === "unknown" ? "unknown" : v.replace("_", " ");
+  return v.replaceAll("_", " ");
 }
 
 export function hardwareLine(b: BoxRow): string {

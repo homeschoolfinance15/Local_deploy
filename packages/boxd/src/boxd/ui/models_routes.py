@@ -1,9 +1,10 @@
-"""Models page backend: catalog + fit, installed models, install jobs, defaults, remove,
-memory bar (SPEC §8.3-8.4, ARCHITECTURE §3.6). Admin only."""
+"""Models page backend: catalog + fit, installed models, install jobs, GGUF upload,
+defaults, remove, memory bar (SPEC §8.3-8.4, ARCHITECTURE §3.6). Admin only."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import ClientDisconnect
 
 from boxd.assistants.assistants import models_in_use
 from boxd.engines.base import Engine, EngineError, normalize_model_name
@@ -15,6 +16,7 @@ from boxd.models.aliases import (
     set_default,
 )
 from boxd.models.jobs import JobManager
+from boxd.models.upload import UploadError, disk_needed, receive
 from boxd.system.hardware import refresh_disk, system_memory
 from boxd.ui.deps import db_session, require_admin
 from remote_deploy_shared import (
@@ -179,6 +181,60 @@ async def install_model(body: InstallBody, request: Request) -> dict:
             raise HTTPException(400, result.reason)
     job = _jobs(request).start_install(ref, entry.category if entry else None)
     return job.as_json()
+
+
+def _check_upload_name(request: Request, name: str) -> str:
+    name = name.strip().lower()
+    if (
+        not is_valid_model_ref(name)
+        or name.startswith(("hf.co/", "huggingface.co/"))
+        or name.endswith(":")
+    ):
+        raise HTTPException(
+            400, "Name it with letters, digits, '.', '-' or '_', e.g. 'acme-assistant:v1'."
+        )
+    if _catalog(request).entry(name) is not None:
+        raise HTTPException(400, f"'{name}' is a catalog model's name. Choose another name.")
+    if _jobs(request).running_for(name):
+        raise HTTPException(409, f"'{name}' is being installed right now.")
+    return name
+
+
+@router.put("/models/upload", status_code=202)
+async def upload_model(request: Request, name: str = Query(max_length=200)) -> dict:
+    """The raw GGUF file as the body (``Content-Length`` required). Starts an install job."""
+    name = _check_upload_name(request, name)
+    length = request.headers.get("content-length", "")
+    if not length.isdigit() or int(length) == 0:
+        raise HTTPException(411, "Send the file with its size (Content-Length).")
+    size = int(length)
+    engine, jobs = _engine(request), _jobs(request)
+    try:
+        installed = {normalize_model_name(m.name) for m in await engine.list_installed()}
+    except EngineError as e:
+        raise HTTPException(503, e.message) from None
+    if normalize_model_name(name) in installed:
+        raise HTTPException(409, f"A model named '{name}' is already installed.")
+    free = _hardware(request).disk_free_bytes
+    if free < disk_needed(size):
+        raise HTTPException(
+            507,
+            f"Not enough disk space: importing a {size / 1e9:.1f} GB file needs "
+            f"{disk_needed(size) / 1e9:.1f} GB free ({free / 1e9:.1f} GB free now).",
+        )
+    if jobs.upload_busy:
+        raise HTTPException(409, "Another model file is being uploaded. Try again after it.")
+    jobs.upload_busy = True
+    try:
+        path, digest = await receive(request.stream(), request.app.state.settings.data_dir, size)
+    except BaseException as e:
+        jobs.upload_busy = False
+        if isinstance(e, UploadError):
+            raise HTTPException(e.status, e.message) from None
+        if isinstance(e, ClientDisconnect):
+            raise HTTPException(400, "The upload was interrupted.") from None
+        raise
+    return jobs.start_import(name, path, digest).as_json()
 
 
 @router.get("/jobs")

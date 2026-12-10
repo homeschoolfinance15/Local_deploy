@@ -9,6 +9,7 @@ from typing import Any, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from remote_deploy_shared.catalog import Catalog
 from remote_deploy_shared.device import (
     BOX_VERSION_HEADER,
     METRICS_HEADER,
@@ -173,6 +174,12 @@ class DeviceClient:
         if resp.status_code == 304:
             return None, new_etag
         return self._parse(raw, DeviceConfig), new_etag
+
+    async def catalog(self) -> Catalog:
+        """The CC's published model catalog (boxd fetches it when the config's
+        ``catalog_version`` differs from its own)."""
+        _, raw = await self._send("GET", "/device/catalog")
+        return self._parse(raw, Catalog)
 
     async def heartbeat(self, hb: Heartbeat) -> HeartbeatAck:
         return await self._post("/device/heartbeat", hb, HeartbeatAck)

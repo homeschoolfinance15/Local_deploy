@@ -7,4 +7,5 @@ port = 8082
 data_dir = "box2"
 engine = "fake"
 cc_url = "http://localhost:9000"
-chat_port = 3002
+chat_port = 3020
+addon_ports = "3021-3030"

@@ -1,42 +1,43 @@
 import { useEffect, useState } from "react";
-import { api, chatUrl, type BoxInfo, type Health, type Me, type MyItems } from "../api";
+import { addonIconUrl, addonUrl, api, chatUrl, type BoxInfo, type Health, type Me, type MyItems } from "../api";
 import { ErrorNote, Link, errorText } from "../ui";
 
-/** Home for everyone: the assistants and forms their groups give them (SPEC §13.2). */
+/** Home for everyone: the assistants and add-ons their groups give them (SPEC §13.2, §19.2). */
 export function Home({ info, me }: { info: BoxInfo; me: Me }) {
   const [items, setItems] = useState<MyItems | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [health, setHealth] = useState<Health | null>(null);
+  const [health, setHealth] = useState<Health | "unreachable" | null>(null);
   const isAdmin = me.role === "admin";
   const chat = info.flags.chat !== false;
 
   useEffect(() => {
     api.my().then(setItems, (e) => setError(errorText(e)));
-    if (isAdmin) api.health().then(setHealth, () => setHealth(null));
+    if (isAdmin) api.health().then(setHealth, () => setHealth("unreachable"));
   }, [isAdmin]);
 
   const assistants = chat ? (items?.assistants ?? []) : [];
-  const forms = items?.forms ?? [];
-  const nothing = items && !assistants.length && !forms.length && !(chat && items.plain_chat);
+  const addons = items?.addons ?? [];
+  const nothing = items && !assistants.length && !addons.length && !(chat && items.plain_chat);
 
   return (
     <>
-      <h1>My assistants</h1>
+      <h1>Home</h1>
       <ErrorNote error={error} />
-      {nothing && (
+      {!items && !error && <p className="muted">Loading…</p>}
+      {nothing && !chat && <p className="note">Chat is turned off on this box, and no apps are shared with you yet.</p>}
+      {nothing && chat && (
         <p className="note">
-          Nothing here yet. Ask your admin to give you assistants.
+          Nothing here yet. Ask your admin to give you assistants or apps.
           {isAdmin && (
             <>
               {" "}
-              (You're the admin: make some on the <Link to="/assistants">Assistants</Link> and{" "}
-              <Link to="/forms">Forms</Link> pages.)
+              (You're the admin: make some on the <Link to="/assistants">Assistants</Link> page.)
             </>
           )}
         </p>
       )}
 
-      {items && (assistants.length > 0 || (chat && items.plain_chat)) && (
+      {items && (assistants.length > 0 || addons.length > 0 || (chat && items.plain_chat)) && (
         <section className="grid cards">
           {assistants.map((a) => (
             <a
@@ -63,25 +64,22 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
               <span className="go">Open Chat →</span>
             </a>
           )}
+          {addons.map((a) =>
+            a.running ? (
+              <a key={a.id} className="card assistant-card addon-card" href={addonUrl(a.port)} target="_blank" rel="noreferrer">
+                <AddonTitle tile={a} />
+                <p className="muted">{a.summary || "An app on this box."}</p>
+                <span className="go">Open →</span>
+              </a>
+            ) : (
+              <div key={a.id} className="card addon-card off">
+                <AddonTitle tile={a} />
+                <p className="muted">{a.summary || "An app on this box."}</p>
+                <span className="muted">Not running right now{isAdmin && <> (see <Link to="/addons">Add-ons</Link>)</>}</span>
+              </div>
+            ),
+          )}
         </section>
-      )}
-
-      {forms.length > 0 && (
-        <>
-          <h2>Forms</h2>
-          <section className="grid cards">
-            {forms.map((f) => (
-              <Link key={f.slug} to={`/forms/${f.slug}`} className="card assistant-card">
-                <h3>
-                  {f.name}
-                  {f.preview && <span className="badge plain">admin preview</span>}
-                </h3>
-                <p className="muted">{f.description || "Fill in the form and get a result."}</p>
-                <span className="go">Open form →</span>
-              </Link>
-            ))}
-          </section>
-        </>
       )}
 
       {isAdmin && (
@@ -106,16 +104,30 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
               {info.dev && " (dev mode)"}
             </dd>
             <dt>AI engine</dt>
-            <dd className={health?.engine.ok ? "ok" : "bad"}>
-              {!health
-                ? "checking…"
-                : health.engine.ok
-                  ? `running (v${health.engine.version})`
-                  : `not running: ${health.engine.error}`}
-            </dd>
+            {!health ? (
+              <dd className="muted">checking…</dd>
+            ) : health === "unreachable" ? (
+              <dd className="bad">couldn't check (the box didn't answer)</dd>
+            ) : health.engine.ok ? (
+              <dd className="ok">running (v{health.engine.version})</dd>
+            ) : (
+              <dd className="bad">not running: {health.engine.error}</dd>
+            )}
           </dl>
         </>
       )}
     </>
+  );
+}
+
+function AddonTitle({ tile }: { tile: MyItems["addons"][number] }) {
+  return (
+    <h3 className="addon-name">
+      {tile.has_icon && <img className="addon-icon" src={addonIconUrl(tile.id)} alt="" />}
+      <span>
+        {tile.name}
+        {tile.preview && <span className="badge plain">admin preview</span>}
+      </span>
+    </h3>
   );
 }

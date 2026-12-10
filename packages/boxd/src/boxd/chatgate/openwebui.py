@@ -14,6 +14,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from boxd.appgate.core import EMAIL_HEADER, GROUPS_HEADER, NAME_HEADER, ROLE_HEADER
 from boxd.auth.api_keys import OPEN_WEBUI_PRESET, create_app, hash_key, rotate_key
 from boxd.db.kv import get_setting, set_setting
 from boxd.db.tables import App
@@ -23,11 +24,6 @@ from remote_deploy_shared import CATEGORY_ALIASES, Category
 APP_NAME = "Open WebUI"
 OPEN_WEBUI_VERSION = "0.14.0"  # must match build/open-webui/VERSION
 
-# Identity headers the chat gate sets (and strips from clients).
-EMAIL_HEADER = "X-Box-User-Email"
-NAME_HEADER = "X-Box-User-Name"
-ROLE_HEADER = "X-Box-User-Role"
-GROUPS_HEADER = "X-Box-User-Groups"
 # AF_UNIX socket paths hold at most 107 bytes (108 with the final NUL) on Linux; a longer
 # one makes Open WebUI fail to start.
 MAX_SOCKET_PATH = 107
@@ -46,14 +42,20 @@ LOCKED = {
     # sync shares them, and boxd checks every Chat request itself too).
     "BYPASS_MODEL_ACCESS_CONTROL": "false",
     "ENABLE_FORWARD_USER_INFO_HEADERS": "true",
-    # Accounts come from the chat gate's trusted headers only; nobody is an Open WebUI
-    # admin (its admin panel can add connections around boxd and read others' chats).
+    # Accounts come from the chat gate's trusted headers only. Control-panel admins are
+    # Open WebUI admins; the gate refuses the admin-panel changes that would go around the
+    # box (chatgate.proxy.LOCKED), and these keep other people's chats private.
     "WEBUI_AUTH_TRUSTED_EMAIL_HEADER": EMAIL_HEADER,
     "WEBUI_AUTH_TRUSTED_NAME_HEADER": NAME_HEADER,
     "WEBUI_AUTH_TRUSTED_ROLE_HEADER": ROLE_HEADER,
     "WEBUI_AUTH_TRUSTED_GROUPS_HEADER": GROUPS_HEADER,
     "ENABLE_SIGNUP": "false",
     "DEFAULT_USER_ROLE": "user",
+    "ENABLE_ADMIN_CHAT_ACCESS": "false",
+    "ENABLE_ADMIN_EXPORT": "false",
+    # Admins (and the sync's service admin, which lists every knowledge collection) see
+    # all Workspace items. Open WebUI's default, stated because the sync relies on it.
+    "BYPASS_ADMIN_ACCESS_CONTROL": "true",
     # Open WebUI's own API keys would be a second way in; apps use boxd's /v1 instead.
     "ENABLE_API_KEYS": "false",
     "USER_PERMISSIONS_FEATURES_API_KEYS": "false",

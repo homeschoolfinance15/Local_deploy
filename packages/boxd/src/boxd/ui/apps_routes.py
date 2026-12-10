@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from boxd.auth.api_keys import PRESETS, check_name_free, create_app, is_builtin
+from boxd.auth.api_keys import ADDON_PRESET, PRESETS, check_name_free, create_app, is_builtin
 from boxd.db.tables import App
 from boxd.ui.deps import db_session, require_admin
 
@@ -86,6 +86,9 @@ async def update_app(
     if app is None:
         raise HTTPException(404, "No such app.")
     if is_builtin(app) and (body.name is not None or body.disabled):
+        if app.preset == ADDON_PRESET:
+            raise HTTPException(409, f"'{app.name}' belongs to an add-on: it comes and goes "
+                                     "with the add-on (Add-ons page).")  # fmt: skip
         raise HTTPException(409, f"'{app.name}' is built in: boxd manages it for Chat.")
     if body.name is not None:
         name = body.name.strip()

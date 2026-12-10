@@ -5,12 +5,13 @@ import asyncio
 import itertools
 import logging
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 
 import httpx
 from fastapi import FastAPI
 
 from boxd import __version__, gateway
-from boxd.assistants.forms import ensure_forms_app
+from boxd.assistants.usage import UsageCounter
 from boxd.chatgate.openwebui import SocketPathTooLong, ensure_open_webui
 from boxd.chatgate.owui_sync import OpenWebUISync
 from boxd.db import TRACES_MIGRATIONS_DIR, Database, migrate
@@ -20,8 +21,10 @@ from boxd.manager_client import DevManager, ManagerClient, make_manager
 from boxd.models.aliases import load_missing_defaults
 from boxd.models.catalog import seed_catalog
 from boxd.models.jobs import JobManager
+from boxd.models.upload import clear_leftovers
 from boxd.settings import Settings
 from boxd.sync.service import SyncService
+from boxd.sync.state import stored_catalog
 from boxd.system.hardware import detect_hardware
 from boxd.traces.recorder import Recorder
 from boxd.ui.headers import PANEL_HEADERS, SecurityHeaders
@@ -92,6 +95,8 @@ def create_app(
         app.state.traces = Database(settings.traces_db_path)
         app.state.recorder = Recorder(app.state.traces, app.state.db)
         app.state.recorder.start()
+        app.state.usage = UsageCounter(app.state.db)
+        app.state.usage.start()
         try:
             async with app.state.db.session() as session:
                 await ensure_open_webui(settings, session)
@@ -99,11 +104,11 @@ def create_app(
             log.error("%s", e)
         except Exception:  # the control panel and API still work without Chat
             log.exception("could not prepare Open WebUI's configuration")
-        async with app.state.db.session() as session:
-            await ensure_forms_app(session)
         app.state.engine = engine or make_engine(settings)
-        app.state.catalog = seed_catalog()
+        async with app.state.db.session() as session:
+            app.state.catalog = await stored_catalog(session) or seed_catalog()
         app.state.hardware = hardware or await asyncio.to_thread(detect_hardware, settings.data_dir)
+        await asyncio.to_thread(clear_leftovers, settings.data_dir)
         app.state.jobs = JobManager(app.state.db, app.state.engine)
         pinning = asyncio.create_task(keep_defaults_loaded(app.state.db, app.state.engine))
         app.state.sync = SyncService(
@@ -114,7 +119,9 @@ def create_app(
             app.state.gateway_stats,
             transport=cc_transport,
             manager=app.state.manager,
+            catalog=app.state.catalog,
         )
+        app.state.sync.on_catalog = partial(setattr, app.state, "catalog")
         app.state.sync.start()
         app.state.owui_sync = OpenWebUISync(settings, app.state.db, transport=owui_transport)
         app.state.owui_sync.start()
@@ -130,6 +137,7 @@ def create_app(
             await app.state.sync.aclose()
             await app.state.owui_sync.aclose()
             await app.state.jobs.aclose()
+            await app.state.usage.aclose()  # writes the last counts
             await app.state.recorder.aclose()  # writes what's queued, then stops its tasks
             await app.state.engine.aclose()
             await app.state.traces.dispose()

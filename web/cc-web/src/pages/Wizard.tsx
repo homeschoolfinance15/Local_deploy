@@ -69,7 +69,16 @@ export function Wizard({ boxId }: { boxId?: number }) {
     const failed = (what: string) => (e: unknown) =>
       setLoadError(`Couldn't load ${what}: ${e instanceof Error ? e.message : String(e)}`);
     api.wizardOptions().then(setOptions, failed("the wizard options"));
-    api.clients().then(setClients, () => undefined);
+    api.clients().then((list) => {
+      setClients(list);
+      // "New box" on a client's page: that client is already chosen.
+      const wanted = new URL(window.location.href).searchParams.get("client");
+      const client = boxId === undefined && wanted ? list.find((c) => String(c.id) === wanted) : undefined;
+      if (client) {
+        setClientChoice(String(client.id));
+        setForm((f) => ({ ...f, client_id: client.id, name: f.name || slug(client.name) }));
+      }
+    }, failed("the clients"));
     if (boxId === undefined) return;
     api.box(boxId).then((b) => {
       setBox(b);
@@ -181,7 +190,7 @@ export function Wizard({ boxId }: { boxId?: number }) {
   }
 
   if (loadError) return <ErrorNote error={loadError} />;
-  if (!options || !loaded) return null;
+  if (!options || !loaded) return <p className="muted">Loading…</p>;
   const memoryUsed = Object.values(form.models.defaults).reduce(
     (sum, ref) => sum + (entries.get(ref!)?.min_memory_bytes ?? 0),
     0,
@@ -568,7 +577,7 @@ export function Wizard({ boxId }: { boxId?: number }) {
       <ErrorNote error={error} />
       <div className="row">
         <button className="button primary large" disabled={busy || !!plan?.check?.errors.length}>
-          {assigning ? "Assign" : editing ? "Save configuration" : "Create box"}
+          {busy ? "Saving…" : assigning ? "Assign" : editing ? "Save configuration" : "Create box"}
         </button>
         <Link to={editing ? `/boxes/${boxId}` : "/"}>Cancel</Link>
       </div>

@@ -5,15 +5,16 @@ assistant → installed model under the policy) and, for an assistant, adds its
 instructions to the messages with ``with_instructions``.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from boxd.assistants import items
-from boxd.db.tables import Alias, Assistant, AssistantGroup, Form, utcnow
+from boxd.db.tables import Alias, Assistant, AssistantGroup, AssistantKnowledge, utcnow
 from boxd.engines.base import Engine, EngineError, normalize_model_name
 from boxd.models.aliases import resolve_model
 
@@ -21,6 +22,8 @@ MAX_WELCOME = 1000
 MAX_STARTERS = 4
 MAX_STARTER = 200
 AGENT_PREFIX = "assistant:"  # trace agent label: assistant:<slug>
+MAX_COLLECTIONS = 20
+_COLLECTION_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")  # Open WebUI knowledge ids (UUIDs)
 
 
 class AssistantIn(BaseModel):
@@ -33,7 +36,10 @@ class AssistantIn(BaseModel):
     welcome: str = ""
     starters: list[str] = Field(default_factory=list)
     group_ids: list[int] = Field(default_factory=list)
+    # Open WebUI knowledge collections it answers from (ids; managed in Chat)
+    collections: list[str] = Field(default_factory=list)
     enabled: bool = True
+    model_settings: items.ModelSettings = Field(default_factory=items.ModelSettings)
 
 
 def _clean_starters(starters: list[str]) -> list[str]:
@@ -42,6 +48,15 @@ def _clean_starters(starters: list[str]) -> list[str]:
         raise ValueError(f"At most {MAX_STARTERS} starter questions.")
     if any(len(s) > MAX_STARTER for s in out):
         raise ValueError(f"Starter questions can be at most {MAX_STARTER} characters.")
+    return out
+
+
+def _clean_collections(collections: list[str]) -> list[str]:
+    out = list(dict.fromkeys(c.strip() for c in collections if c.strip()))
+    if len(out) > MAX_COLLECTIONS:
+        raise ValueError(f"An assistant can use at most {MAX_COLLECTIONS} document collections.")
+    if bad := [c for c in out if not _COLLECTION_ID.match(c)]:
+        raise ValueError(f"Not a document collection id: {bad[0][:100]}")
     return out
 
 
@@ -68,6 +83,8 @@ async def save_assistant(
     if len(welcome) > MAX_WELCOME:
         raise ValueError(f"The welcome text can be at most {MAX_WELCOME} characters.")
     starters = _clean_starters(data.starters)
+    collections = _clean_collections(data.collections)
+    model_settings = items.clean_settings(data.model_settings)
     group_ids = await items.check_groups(session, data.group_ids)
     if assistant is None or data.base_model != assistant.base_model:
         await items.check_base_model(session, engine, data.base_model)
@@ -81,10 +98,14 @@ async def save_assistant(
     assistant.instructions = instructions
     assistant.welcome = welcome
     assistant.starters = starters
+    assistant.model_settings = model_settings
     assistant.enabled = data.enabled
     assistant.updated_at = utcnow()
     await session.flush()
     await items.set_item_groups(session, AssistantGroup, "assistant_id", assistant.id, group_ids)
+    link = AssistantKnowledge
+    await session.execute(delete(link).where(link.assistant_id == assistant.id))
+    session.add_all(link(assistant_id=assistant.id, collection=c) for c in collections)
     return assistant
 
 
@@ -94,6 +115,16 @@ async def list_assistants(session: AsyncSession) -> list[Assistant]:
 
 async def groups_by_assistant(session: AsyncSession) -> dict[int, set[int]]:
     return await items.item_groups(session, AssistantGroup, "assistant_id")
+
+
+async def collections_by_assistant(session: AsyncSession) -> dict[int, list[str]]:
+    """{assistant_id: [Open WebUI collection ids, …]}."""
+    out: dict[int, list[str]] = {}
+    link = AssistantKnowledge
+    query = select(link.assistant_id, link.collection).order_by(link.assistant_id, link.collection)
+    for assistant_id, collection in await session.execute(query):
+        out.setdefault(assistant_id, []).append(collection)
+    return out
 
 
 async def assistant_group_ids(session: AsyncSession, assistant_id: int) -> set[int]:
@@ -108,13 +139,12 @@ async def get_enabled(session: AsyncSession, slug: str) -> Assistant | None:
 
 
 async def models_in_use(session: AsyncSession) -> dict[str, list[str]]:
-    """{normalized engine model: [names of the assistants and forms built on it]}, for base
+    """{normalized engine model: [names of the assistants built on it]}, for base
     models that name an installed model directly (aliases follow the default)."""
     out: dict[str, list[str]] = {}
-    for table in (Assistant, Form):
-        for name, base in await session.execute(select(table.name, table.base_model)):
-            if await session.get(Alias, base) is None:
-                out.setdefault(normalize_model_name(base), []).append(name)
+    for name, base in await session.execute(select(Assistant.name, Assistant.base_model)):
+        if await session.get(Alias, base) is None:
+            out.setdefault(normalize_model_name(base), []).append(name)
     return out
 
 

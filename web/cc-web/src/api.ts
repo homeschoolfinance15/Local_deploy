@@ -218,6 +218,15 @@ export type Card = {
   admin_temp_password: string | null;
   wifi_ssid: string | null;
 };
+/** A catalog entry as the operator edits it (no fit: that's per box). */
+export type CatalogModel = Omit<CatalogEntry, "fit" | "fit_reason"> & { languages: string[] };
+export type CatalogRow = { id: number; published: boolean; updated_at: string; entry: CatalogModel };
+export type CatalogInfo = {
+  version: string;
+  entries: CatalogRow[];
+  defaults: Partial<Record<Category, string[]>>;
+  boxes: { total: number; current: number };
+};
 export type CCSettings = {
   public_url: string;
   get_url: string;
@@ -326,6 +335,15 @@ export const api = {
   wizardOptions: () => get<WizardOptions>("/api/wizard/options"),
   plan: (body: { machine_type: MachineType; planned: Planned; box_id?: number | null; models?: ModelPlan }) =>
     post<Plan>("/api/wizard/plan", body),
+
+  catalog: () => get<CatalogInfo>("/api/catalog"),
+  addCatalogEntry: (entry: CatalogModel, published: boolean) =>
+    post<CatalogRow>("/api/catalog", { entry, published }),
+  editCatalogEntry: (id: number, entry: CatalogModel, published: boolean) =>
+    put<CatalogRow>(`/api/catalog/${id}`, { entry, published }),
+  deleteCatalogEntry: (id: number) => del(`/api/catalog/${id}`),
+  setCatalogDefaults: (defaults: Partial<Record<Category, string[]>>) =>
+    put<{ defaults: Partial<Record<Category, string[]>> }>("/api/catalog/defaults", { defaults }),
 
   clients: () => get<Client[]>("/api/clients"),
   client: (id: number) => get<Client>(`/api/clients/${id}`),

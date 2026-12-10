@@ -11,11 +11,12 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
-from cc_api import __version__, fleet, releases
+from cc_api import __version__, catalog, fleet, releases
 from cc_api.db import Database, migrate
 from cc_api.deps import csrf_guard
 from cc_api.provisioning import ProvisioningError
 from cc_api.routes import auth, boxes, clients, device
+from cc_api.routes import catalog as catalog_routes
 from cc_api.routes import releases as releases_routes
 from cc_api.routes import settings as settings_routes
 from cc_api.settings import Settings
@@ -34,7 +35,8 @@ def create_app(
     async def lifespan(app: FastAPI):
         await migrate(settings.database_url)
         app.state.db = Database(settings.database_url)
-        app.state.catalog = seed_catalog()
+        async with app.state.db.session() as session:
+            await catalog.seed_if_empty(session, seed_catalog())
         app.state.remote_access = remote_access or make_provider(settings)
         # Release manifests + GitHub's API (SPEC §11): small responses only, size-capped.
         app.state.release_http = httpx.AsyncClient(
@@ -86,6 +88,7 @@ def create_app(
     api.include_router(auth.router)
     api.include_router(clients.router)
     api.include_router(boxes.router)
+    api.include_router(catalog_routes.router)
     api.include_router(settings_routes.router)
     api.include_router(releases_routes.router)
 

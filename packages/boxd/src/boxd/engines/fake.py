@@ -8,6 +8,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from boxd.engines.base import (
@@ -31,6 +32,7 @@ class FakeEngine:
         self.down = False  # simulate Ollama not running
         self.pull_gate: asyncio.Event | None = None  # set by tests to hold a download midway
         self.replies: list[dict[str, Any]] = []  # scripted assistant messages, used in order
+        self.created: list[tuple[str, str]] = []  # (name, digest) of GGUF imports
 
     def _up(self) -> None:
         if self.down:
@@ -82,6 +84,24 @@ class FakeEngine:
         yield PullProgress("pulling aaa", digest="sha256:aaa", completed=total, total=total)
         yield PullProgress("verifying sha256 digest")
         self.installed.add(normalize_model_name(ref))
+        yield PullProgress("success")
+
+    async def create_from_file(
+        self, name: str, path: Path, digest: str
+    ) -> AsyncIterator[PullProgress]:
+        """Any GGUF file installs (checks the magic only); ``self.created`` records them."""
+        self._up()
+        data = await asyncio.to_thread(path.read_bytes)
+        size = len(data)
+        yield PullProgress("copying", digest=digest, completed=0, total=size)
+        if self.pull_gate is not None:
+            await self.pull_gate.wait()
+        yield PullProgress("copying", digest=digest, completed=size, total=size)
+        if data[:4] != b"GGUF":
+            raise EngineError(400, "invalid file magic")
+        yield PullProgress("parsing GGUF")
+        self.installed.add(normalize_model_name(name))
+        self.created.append((name, digest))
         yield PullProgress("success")
 
     async def delete(self, model: str) -> None:

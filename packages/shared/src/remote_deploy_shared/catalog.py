@@ -1,8 +1,9 @@
 """Model catalog (operator-verified models) and the fit check against a box's hardware.
 
 The seed catalog (``catalog.yaml`` next to this file) ships with both boxd and the Command
-Center; the CC publishes updates later. The same fit rules filter the New box wizard in the
-CC and label cards on the box's Models page.
+Center: the CC starts its own editable copy from it, and boxd uses it until it has fetched
+the CC's published catalog. The same fit rules filter the New box wizard in the CC and label
+cards on the box's Models page.
 """
 
 import re
@@ -11,11 +12,12 @@ from functools import cache
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ByteSize, Field, field_validator
+from pydantic import BaseModel, ByteSize, Field, field_validator, model_validator
 
 from remote_deploy_shared.hardware import HardwareProfile
 
 GB = 1024**3
+MAX_ENTRIES = 300  # a catalog travels to boxes in one response (≤ 1 MiB)
 
 
 class Category(StrEnum):
@@ -47,16 +49,16 @@ def is_valid_model_ref(ref: str) -> bool:
 class CatalogEntry(BaseModel):
     """One verified model. ``ref`` is what the engine pulls (Ollama tag or ``hf.co/…``)."""
 
-    ref: str
-    name: str  # display name, e.g. "Qwen 2.5 7B"
+    ref: str = Field(max_length=200)
+    name: str = Field(max_length=100)  # display name, e.g. "Qwen 2.5 7B"
     category: Category
-    summary: str  # plain language: what it's good for
+    summary: str = Field(max_length=500)  # plain language: what it's good for
     # Byte counts; YAML may write them as "4.7GB" (decimal) or "4GiB".
     size_bytes: ByteSize = Field(gt=0)  # download / disk size
     min_memory_bytes: ByteSize = Field(gt=0)  # memory needed loaded (weights + default context)
-    context_tokens: int = 0
-    languages: list[str] = Field(default_factory=list)
-    license: str = ""
+    context_tokens: int = Field(default=0, ge=0)
+    languages: list[str] = Field(default_factory=list, max_length=30)
+    license: str = Field(default="", max_length=100)
     speed: int = Field(default=2, ge=1, le=3)  # 1 slow … 3 fast (relative, for cards)
     quality: int = Field(default=2, ge=1, le=3)  # 1 basic … 3 best
 
@@ -69,15 +71,33 @@ class CatalogEntry(BaseModel):
 
 
 class Catalog(BaseModel):
-    version: str
-    entries: list[CatalogEntry]
+    """The seed file shipped with boxd and the CC, or the CC's published catalog
+    (``GET /device/catalog``)."""
+
+    version: str = Field(max_length=64)
+    entries: list[CatalogEntry] = Field(max_length=MAX_ENTRIES)
     # Per category, the preferred default models, best first. A box is offered the first
     # one that fits its hardware.
     defaults: dict[Category, list[str]] = Field(default_factory=dict)
 
+    @model_validator(mode="after")
+    def _consistent(self) -> "Catalog":
+        seen: set[str] = set()
+        for e in self.entries:
+            key = normalize_ref(e.ref)
+            if key in seen:
+                raise ValueError(f"{e.ref} is in the catalog twice")
+            seen.add(key)
+        for category, refs in self.defaults.items():
+            for ref in refs:
+                entry = self.entry(ref)
+                if entry is None or entry.category != category:
+                    raise ValueError(f"default {ref} is not a {category} model in the catalog")
+        return self
+
     def entry(self, ref: str) -> CatalogEntry | None:
-        wanted = _with_tag(ref)
-        return next((e for e in self.entries if _with_tag(e.ref) == wanted), None)
+        wanted = normalize_ref(ref)
+        return next((e for e in self.entries if normalize_ref(e.ref) == wanted), None)
 
     def suggested_default(self, category: Category, hw: HardwareProfile) -> CatalogEntry | None:
         """The first preferred default that fits comfortably, else the first tight one."""
@@ -89,7 +109,8 @@ class Catalog(BaseModel):
         return None
 
 
-def _with_tag(ref: str) -> str:
+def normalize_ref(ref: str) -> str:
+    """``qwen2.5`` → ``qwen2.5:latest`` (how Ollama names it), so refs compare equal."""
     return ref if ":" in ref.rsplit("/", 1)[-1] else f"{ref}:latest"
 
 

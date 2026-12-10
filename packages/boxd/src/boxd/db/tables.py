@@ -7,7 +7,7 @@ Every change here needs a matching Alembic migration in ``db/migrations/versions
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, LargeBinary, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -119,6 +119,8 @@ class Assistant(Base):
     instructions: Mapped[str] = mapped_column(String(20_000), default="")
     welcome: Mapped[str] = mapped_column(String(1000), default="")
     starters: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # temperature / top_p / max_tokens, only those set (assistants.items.ModelSettings)
+    model_settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -135,29 +137,62 @@ class AssistantGroup(Base):
     )
 
 
-class Form(Base):
-    """A fill-in workflow: fields + a prompt template, run on our own page (SPEC §13.2)."""
+class AssistantKnowledge(Base):
+    """An Open WebUI knowledge collection an assistant answers from (SPEC §13.2)."""
 
-    __tablename__ = "forms"
+    __tablename__ = "assistant_knowledge"
 
-    id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
-    name: Mapped[str] = mapped_column(String(100))
-    description: Mapped[str] = mapped_column(String(500), default="")
-    base_model: Mapped[str] = mapped_column(String(200))
-    instructions: Mapped[str] = mapped_column(String(20_000), default="")
-    fields: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    template: Mapped[str] = mapped_column(String(20_000))
-    enabled: Mapped[bool] = mapped_column(default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    assistant_id: Mapped[int] = mapped_column(
+        ForeignKey("assistants.id", ondelete="CASCADE"), primary_key=True
+    )
+    collection: Mapped[str] = mapped_column(String(100), primary_key=True)  # Open WebUI id
+
+
+class UsageDaily(Base):
+    """Calls per day, assistant and person (0 = an app). SPEC §13.2 usage."""
+
+    __tablename__ = "usage_daily"
+    __table_args__ = (Index("ix_usage_daily_kind_item", "kind", "item_id"),)
+
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)  # YYYY-MM-DD, local time
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)  # assistant
+    item_id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(primary_key=True)
+    calls: Mapped[int] = mapped_column(default=0)
+    errors: Mapped[int] = mapped_column(default=0)
+
+
+class Addon(Base):
+    """An installed add-on (SPEC §19.2). box-manager registers it (``boxd addons``); the
+    add-on gate serves it on ``port`` and forwards to ``upstream_port`` on 127.0.0.1."""
+
+    __tablename__ = "addons"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    name: Mapped[str] = mapped_column(String(60))
+    version: Mapped[str] = mapped_column(String(48))
+    summary: Mapped[str] = mapped_column(String(200), default="")
+    icon: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    icon_type: Mapped[str | None] = mapped_column(String(20), default=None)
+    port: Mapped[int | None] = mapped_column(unique=True, default=None)  # None: no tile
+    upstream_port: Mapped[int | None] = mapped_column(default=None)
+    open_service: Mapped[str | None] = mapped_column(String(30), default=None)
+    app_id: Mapped[int | None] = mapped_column(
+        ForeignKey("apps.id", ondelete="SET NULL"), default=None
+    )
+    source: Mapped[str] = mapped_column(String(8))  # cc | local
+    status: Mapped[str] = mapped_column(String(16), default="installing")
+    status_message: Mapped[str] = mapped_column(String(500), default="")
+    enabled: Mapped[bool] = mapped_column(default=True)  # turned off in the control panel
+    installed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class FormGroup(Base):
-    __tablename__ = "form_groups"
+class AddonGroup(Base):
+    __tablename__ = "addon_groups"
 
-    form_id: Mapped[int] = mapped_column(
-        ForeignKey("forms.id", ondelete="CASCADE"), primary_key=True
+    addon_id: Mapped[str] = mapped_column(
+        ForeignKey("addons.id", ondelete="CASCADE"), primary_key=True
     )
     group_id: Mapped[int] = mapped_column(
         ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True

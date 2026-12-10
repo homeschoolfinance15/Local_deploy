@@ -282,7 +282,7 @@ function SessionList({ filter }: { filter: TraceFilter }) {
       <ul className="sessions">
         {rows.map((s) => (
           <li key={s.id}>
-            <Link to={`/training?session=${s.id}`}>
+            <Link to={`/training?session=${encodeURIComponent(s.id)}`}>
               <span className="session-preview">
                 {s.background && <span className="badge plain">background</span>}
                 {s.preview || <span className="muted">(no text)</span>}
@@ -324,7 +324,7 @@ function SessionView({ id }: { id: string }) {
   const [tagText, setTagText] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [more, setMore] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
-  const { error, run } = useAction();
+  const { busy, error, run } = useAction();
   // Bumped on every (re)load: a response that belongs to an earlier load is dropped.
   const generation = useRef(0);
 
@@ -354,6 +354,7 @@ function SessionView({ id }: { id: string }) {
     return (
       <>
         <Link to="/training">← Training data</Link>
+        {!loadError && <p className="muted">Loading…</p>}
         <ErrorNote error={loadError} />
       </>
     );
@@ -434,10 +435,10 @@ function SessionView({ id }: { id: string }) {
       </ErrorBoundary>
       <div className="review-bar">
         <span>Is this a good example?</span>
-        <button type="button" className={s.rating === 1 ? "active" : ""} onClick={() => rate(s.rating === 1 ? null : 1)}>
+        <button type="button" className={s.rating === 1 ? "active" : ""} disabled={busy} onClick={() => rate(s.rating === 1 ? null : 1)}>
           👍 Good
         </button>
-        <button type="button" className={s.rating === -1 ? "active" : ""} onClick={() => rate(s.rating === -1 ? null : -1)}>
+        <button type="button" className={s.rating === -1 ? "active" : ""} disabled={busy} onClick={() => rate(s.rating === -1 ? null : -1)}>
           👎 Bad
         </button>
         <form
@@ -448,7 +449,7 @@ function SessionView({ id }: { id: string }) {
           }}
         >
           <input value={tagText} onChange={(e) => setTagText(e.target.value)} placeholder="tags, comma separated" aria-label="Tags" />
-          <button type="submit" className="small">
+          <button type="submit" className="small" disabled={busy}>
             Save tags
           </button>
         </form>

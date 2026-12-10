@@ -13,7 +13,7 @@ export type WhatsNew = { release: string | null; notes: string; updated_at: stri
 export type Me = { id: number; email: string; role: Role; must_change_password: boolean };
 export type User = Me & { created_at: string; group_ids: number[] };
 
-// ── Assistants, groups, forms (SPEC §13.2) ──────────────────────────────────
+// ── Assistants and groups (SPEC §13.2) ──────────────────────────────────
 export type Group = {
   id: number;
   name: string;
@@ -22,6 +22,12 @@ export type Group = {
   member_ids: number[];
   created_at: string;
 };
+/** An assistant's model settings; null = the model's default. */
+export type ModelSettings = { temperature: number | null; top_p: number | null; max_tokens: number | null };
+export const NO_MODEL_SETTINGS: ModelSettings = { temperature: null, top_p: null, max_tokens: null };
+/** Last 30 days for one assistant; ``days`` = calls per day, today last. */
+export type Usage = { calls: number; errors: number; people: number; last_used: string | null; days: number[] };
+export type UsageByItem = Record<string, Usage>;
 export type AssistantInput = {
   name: string;
   slug: string;
@@ -30,37 +36,48 @@ export type AssistantInput = {
   welcome: string;
   starters: string[];
   group_ids: number[];
+  /** Chat (Open WebUI) knowledge collections it answers from, by id. */
+  collections: string[];
   enabled: boolean;
+  model_settings: ModelSettings;
 };
 export type Assistant = AssistantInput & { id: number; created_at: string; updated_at: string };
-export type FieldType = "text" | "long_text" | "dropdown";
-export type FormField = {
-  key: string;
-  label: string;
-  type: FieldType;
-  required: boolean;
-  help: string;
-  options: string[];
-};
-export type FormInput = {
-  name: string;
-  slug: string;
-  description: string;
-  base_model: string;
-  instructions: string;
-  fields: FormField[];
-  template: string;
-  group_ids: number[];
-  enabled: boolean;
-};
-export type FormRow = FormInput & { id: number; created_at: string; updated_at: string };
+/** A document collection in Chat, for the Documents picker. */
+export type Collection = { id: string; name: string; description: string; owner: string | null; files: number | null };
+export type Collections = { collections: Collection[]; error: string | null };
 export type BaseModels = { models: { name: string; label: string }[]; error: string | null };
+/** An add-on this person may open (SPEC §19.2): a tile on Home, opened on its own port. */
+export type AddonTile = {
+  id: string;
+  name: string;
+  summary: string;
+  port: number;
+  has_icon: boolean;
+  running: boolean;
+  preview: boolean;
+};
 export type MyItems = {
   assistants: { slug: string; name: string; welcome: string; preview: boolean }[];
-  forms: { slug: string; name: string; description: string; preview: boolean }[];
   plain_chat: boolean;
+  addons: AddonTile[];
 };
-export type FormPage = { slug: string; name: string; description: string; fields: FormField[] };
+/** An installed add-on, for the admins' Add-ons page. */
+export type Addon = {
+  id: string;
+  name: string;
+  version: string;
+  summary: string;
+  has_icon: boolean;
+  port: number | null;
+  source: "cc" | "local";
+  status: "installing" | "updating" | "running" | "failed" | "stopped";
+  status_message: string;
+  enabled: boolean;
+  group_ids: number[];
+  services: Record<string, string>;
+  installed_at: string;
+  updated_at: string;
+};
 
 export type AppRow = {
   id: number;
@@ -141,7 +158,7 @@ export type ModelsOverview = {
 };
 export type Job = {
   id: string;
-  kind: "install";
+  kind: "install" | "upload";
   ref: string;
   category: Category | null;
   status: "running" | "done" | "failed" | "cancelled";
@@ -312,6 +329,37 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return (await res.json()) as T;
 }
 
+/** Sends a GGUF file as the raw body (XHR, for upload progress). ``abort`` stops it. */
+export function uploadModel(
+  file: File,
+  name: string,
+  onProgress: (sent: number, total: number) => void,
+): { done: Promise<Job>; abort: () => void } {
+  const xhr = new XMLHttpRequest();
+  const done = new Promise<Job>((resolve, reject) => {
+    xhr.open("PUT", `/api/ui/models/upload?name=${encodeURIComponent(name)}`);
+    xhr.setRequestHeader("X-Box-UI", "1");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => onProgress(e.loaded, e.total || file.size);
+    xhr.onload = () => {
+      let data: any = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // not JSON
+      }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data as Job);
+      if (xhr.status === 401) unauthorizedListeners.forEach((l) => l());
+      const detail = data?.detail;
+      reject(new ApiError(xhr.status, typeof detail === "string" ? detail : `${xhr.status} ${xhr.statusText}`));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "The upload failed: the connection to the box was lost."));
+    xhr.onabort = () => reject(new ApiError(0, "Upload cancelled."));
+    xhr.send(file);
+  });
+  return { done, abort: () => xhr.abort() };
+}
+
 const get = <T>(path: string) => request<T>("GET", path);
 const post = <T>(path: string, body: unknown = {}) => request<T>("POST", path, body);
 const patch = <T>(path: string, body: unknown) => request<T>("PATCH", path, body);
@@ -372,11 +420,14 @@ export const api = {
       `/api/ui/traces/sessions/${encodeURIComponent(id)}?offset=${offset}&limit=${limit}`,
     ),
   updateTraceSession: (id: string, change: { rating?: 1 | -1 | null; tags?: string[] }) =>
-    patch<TraceSession>(`/api/ui/traces/sessions/${id}`, change),
-  deleteTraceSession: (id: string) => del<void>(`/api/ui/traces/sessions/${id}`),
+    patch<TraceSession>(`/api/ui/traces/sessions/${encodeURIComponent(id)}`, change),
+  deleteTraceSession: (id: string) => del<void>(`/api/ui/traces/sessions/${encodeURIComponent(id)}`),
   correct: (callId: string, correction: { content: string; tool_calls?: ChatMessage["tool_calls"] }) =>
-    put<{ ok: boolean; correction: ChatMessage }>(`/api/ui/traces/calls/${callId}/correction`, correction),
-  removeCorrection: (callId: string) => del<void>(`/api/ui/traces/calls/${callId}/correction`),
+    put<{ ok: boolean; correction: ChatMessage }>(
+      `/api/ui/traces/calls/${encodeURIComponent(callId)}/correction`,
+      correction,
+    ),
+  removeCorrection: (callId: string) => del<void>(`/api/ui/traces/calls/${encodeURIComponent(callId)}/correction`),
   exportUrl: (f: TraceFilter, format: "finetune" | "raw") =>
     `/api/ui/traces/export${filterQuery(f, { format })}`,
 
@@ -390,7 +441,7 @@ export const api = {
   removeModel: (name: string) =>
     del<{ removed: string }>(`/api/ui/models/${name.split("/").map(encodeURIComponent).join("/")}`),
   jobs: () => get<Job[]>("/api/ui/jobs"),
-  cancelJob: (id: string) => del<Job>(`/api/ui/jobs/${id}`),
+  cancelJob: (id: string) => del<Job>(`/api/ui/jobs/${encodeURIComponent(id)}`),
 
   users: () => get<User[]>("/api/ui/users"),
   addUser: (email: string, role: Role, group_ids?: number[]) =>
@@ -407,19 +458,21 @@ export const api = {
 
   assistants: () => get<Assistant[]>("/api/ui/assistants"),
   baseModels: () => get<BaseModels>("/api/ui/assistants/base-models"),
+  collections: () => get<Collections>("/api/ui/assistants/collections"),
+  usage: () => get<UsageByItem>("/api/ui/usage/assistant"),
   addAssistant: (a: AssistantInput) => post<Assistant>("/api/ui/assistants", a),
   updateAssistant: (id: number, a: AssistantInput) => put<Assistant>(`/api/ui/assistants/${id}`, a),
   deleteAssistant: (id: number) => del<{ deleted: string }>(`/api/ui/assistants/${id}`),
 
-  forms: () => get<FormRow[]>("/api/ui/forms"),
-  addForm: (f: FormInput) => post<FormRow>("/api/ui/forms", f),
-  updateForm: (id: number, f: FormInput) => put<FormRow>(`/api/ui/forms/${id}`, f),
-  deleteForm: (id: number) => del<{ deleted: string }>(`/api/ui/forms/${id}`),
-
   my: () => get<MyItems>("/api/ui/my"),
-  formPage: (slug: string) => get<FormPage>(`/api/ui/forms/run/${encodeURIComponent(slug)}`),
-  runForm: (slug: string, values: Record<string, string>) =>
-    post<{ call_id: string; answer: string }>(`/api/ui/forms/run/${encodeURIComponent(slug)}`, { values }),
+
+  addons: () => get<Addon[]>("/api/ui/addons"),
+  setAddonGroups: (id: string, group_ids: number[]) => put<Addon>(`/api/ui/addons/${id}/groups`, { group_ids }),
+  addonLogs: (id: string, lines = 200) =>
+    get<{ services: Record<string, string> }>(`/api/ui/addons/${id}/logs?lines=${lines}`),
+  restartAddon: (id: string) => post<{ ok: boolean; message: string }>(`/api/ui/addons/${id}/restart`),
+  setAddonEnabled: (id: string, on: boolean) =>
+    put<{ ok: boolean; message: string }>(`/api/ui/addons/${id}/enabled`, { on }),
   resetPassword: (id: number) =>
     post<{ user: User; temp_password: string }>(`/api/ui/users/${id}/reset-password`),
   deleteUser: (id: number) => del<{ deleted: string }>(`/api/ui/users/${id}`),
@@ -444,4 +497,13 @@ export const api = {
 export function chatUrl(info: BoxInfo, model?: string): string {
   const base = `${window.location.protocol}//${window.location.hostname}:${info.chat_port}/`;
   return model ? `${base}?models=${encodeURIComponent(model)}` : base;
+}
+
+/** An add-on opens on its own port of the box, behind the box login (SPEC §19.2). */
+export function addonUrl(port: number): string {
+  return `${window.location.protocol}//${window.location.hostname}:${port}/`;
+}
+
+export function addonIconUrl(id: string): string {
+  return `/api/ui/addons/${encodeURIComponent(id)}/icon`;
 }

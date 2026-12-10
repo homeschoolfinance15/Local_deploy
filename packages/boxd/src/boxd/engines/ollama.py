@@ -1,7 +1,10 @@
 """Ollama engine. Ollama listens on localhost only; boxd is its only client."""
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -21,6 +24,10 @@ ADMIN_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 LOAD_TIMEOUT = httpx.Timeout(600.0, connect=5.0)
 # Pull progress arrives every few hundred ms; a long silence means a stuck download.
 PULL_TIMEOUT = httpx.Timeout(connect=5.0, read=600.0, write=30.0, pool=30.0)
+# Ollama checks the whole file's SHA-256 before answering a blob upload.
+BLOB_TIMEOUT = httpx.Timeout(connect=5.0, read=1800.0, write=60.0, pool=30.0)
+FILE_CHUNK = 1024**2
+PROGRESS_EVERY = 0.5  # seconds between copy progress events
 
 
 def _error_message(resp: httpx.Response) -> str:
@@ -87,6 +94,11 @@ class OllamaEngine:
         req = self._client.build_request(
             "POST", "/api/pull", json={"model": ref, "stream": True}, timeout=PULL_TIMEOUT
         )
+        async for p in self._progress(req, "Download interrupted"):
+            yield p
+
+    async def _progress(self, req: httpx.Request, interrupted: str) -> AsyncIterator[PullProgress]:
+        """Ollama's streamed progress lines (pull, create) as PullProgress events."""
         try:
             resp = await self._client.send(req, stream=True)
         except httpx.TransportError as e:
@@ -108,9 +120,61 @@ class OllamaEngine:
                     total=event.get("total", 0),
                 )
         except httpx.TransportError as e:
-            raise EngineError(503, f"Download interrupted: {e}", "engine_unavailable") from e
+            raise EngineError(503, f"{interrupted}: {e}", "engine_unavailable") from e
         finally:
             await resp.aclose()
+
+    async def create_from_file(
+        self, name: str, path: Path, digest: str
+    ) -> AsyncIterator[PullProgress]:
+        """Upload the file as a blob (skipped if Ollama has it), then create the model."""
+        self._capabilities.pop(normalize_model_name(name), None)
+        size = (await asyncio.to_thread(path.stat)).st_size
+        try:
+            have = await self._client.head(f"/api/blobs/{digest}")
+        except httpx.TransportError as e:
+            raise EngineError(503, f"Ollama is not reachable: {e}", "engine_unavailable") from e
+        if have.status_code != 200:
+            sent = 0
+
+            async def body() -> AsyncIterator[bytes]:
+                nonlocal sent
+                f = await asyncio.to_thread(path.open, "rb")
+                try:
+                    while chunk := await asyncio.to_thread(f.read, FILE_CHUNK):
+                        sent += len(chunk)
+                        yield chunk
+                finally:
+                    f.close()
+
+            upload = asyncio.create_task(
+                self._call(
+                    "POST",
+                    f"/api/blobs/{digest}",
+                    content=body(),
+                    headers={"Content-Length": str(size)},
+                    timeout=BLOB_TIMEOUT,
+                )
+            )
+            try:
+                while not upload.done():
+                    await asyncio.wait({upload}, timeout=PROGRESS_EVERY)
+                    yield PullProgress("copying", digest=digest, completed=sent, total=size)
+                upload.result()
+            finally:
+                if not upload.done():
+                    upload.cancel()
+                    with suppress(asyncio.CancelledError, EngineError):
+                        await upload
+        yield PullProgress("copying", digest=digest, completed=size, total=size)
+        req = self._client.build_request(
+            "POST",
+            "/api/create",
+            json={"model": name, "files": {"model.gguf": digest}, "stream": True},
+            timeout=PULL_TIMEOUT,
+        )
+        async for p in self._progress(req, "Import interrupted"):
+            yield PullProgress(p.status)  # its layers aren't the file: keep the copy's bytes
 
     async def delete(self, model: str) -> None:
         self._capabilities.pop(normalize_model_name(model), None)
