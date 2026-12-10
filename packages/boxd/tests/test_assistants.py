@@ -9,9 +9,11 @@ from sqlalchemy import select
 
 from boxd.assistants.assistants import with_instructions
 from boxd.assistants.forms import FieldIn, FormIn, render
+from boxd.assistants.items import ModelSettings, apply_settings, clean_settings
 from boxd.chatgate.openwebui import check_socket_path, read_env
 from boxd.db import alembic_config, migrate
 from boxd.db.tables import App, Form
+from boxd.traces.recorder import unpack
 from boxd.traces.tables import Call, TraceSession
 
 FRONT_DESK = {
@@ -82,6 +84,21 @@ def test_migration_puts_existing_users_in_power_users(tmp_path):
             (1,),
             (2,),
         ]
+
+
+def test_migration_0005_adds_empty_model_settings(tmp_path):
+    db = tmp_path / "box.db"
+    command.upgrade(alembic_config(db), "0004")
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO assistants (slug, name, base_model, instructions, welcome, starters,"
+            " enabled, created_at, updated_at) VALUES ('a', 'A', 'assistant', '', '', '[]', 1,"
+            " '2026-01-01', '2026-01-01')"
+        )
+    migrate(db)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT model_settings FROM assistants").fetchall() == [("{}",)]
+        assert conn.execute("SELECT model_settings FROM forms").fetchall() == []
 
 
 # ── groups ────────────────────────────────────────────────────────────────────
@@ -239,6 +256,54 @@ async def test_open_webui_background_tasks_skip_instructions(box, setup):
     assert box.engine.requests[-1][1]["messages"] == title
 
 
+async def test_assistant_model_settings(box, admin, setup):
+    a = setup["assistant"]
+    assert a["model_settings"] == {"temperature": None, "top_p": None, "max_tokens": None}
+    for bad in ({"temperature": 2.5}, {"top_p": 0}, {"max_tokens": 0}, {"max_tokens": 10**6}):
+        r = await admin.put(f"/api/ui/assistants/{a['id']}",
+                            json={**FRONT_DESK, "model_settings": bad})  # fmt: skip
+        assert r.status_code == 400, bad
+    settings = {"temperature": 0.2, "max_tokens": 300}
+    r = await admin.put(f"/api/ui/assistants/{a['id']}",
+                        json={**FRONT_DESK, "group_ids": [setup["group"]["id"]],
+                              "model_settings": settings})  # fmt: skip
+    assert r.status_code == 200, r.text
+    assert r.json()["model_settings"] == {**settings, "top_p": None}
+
+    # The assistant's settings replace the request's; others pass through.
+    r = await chat(box, "front-desk", "staff@box.test", temperature=1.5,
+                   max_completion_tokens=5000, top_p=0.9)  # fmt: skip
+    assert r.status_code == 200, r.text
+    sent = box.engine.requests[-1][1]
+    assert (sent["temperature"], sent["max_tokens"], sent["top_p"]) == (0.2, 300, 0.9)
+    assert "max_completion_tokens" not in sent
+    # Recorded as the model saw it.
+    await box.app.state.recorder.flush()
+    async with box.app.state.traces.session() as s:
+        call = await s.scalar(select(Call).order_by(Call.started_at.desc()))
+    assert unpack(call.request_zst)["temperature"] == 0.2
+
+    # Chat's background tasks keep the plain model and their own settings.
+    title = [{"role": "user", "content": "### Task:\nGenerate a concise title"}]
+    await chat(box, "front-desk", "staff@box.test", messages=title, max_tokens=50)
+    assert box.engine.requests[-1][1]["max_tokens"] == 50
+
+
+def test_model_settings_pieces():
+    assert clean_settings(ModelSettings()) == {}
+    assert clean_settings(ModelSettings(temperature=0, top_p=1)) == {"temperature": 0, "top_p": 1}
+    with pytest.raises(ValueError, match="Temperature"):
+        clean_settings(ModelSettings(temperature=float("nan")))
+    body = {"model": "m", "max_completion_tokens": 9, "temperature": 1}
+    assert apply_settings(body, {}) is body
+    assert apply_settings(body, {"temperature": 0.1}) == {**body, "temperature": 0.1}
+    assert apply_settings(body, {"max_tokens": 5}) == {
+        "model": "m",
+        "temperature": 1,
+        "max_tokens": 5,
+    }
+
+
 async def test_chat_access_is_checked_by_boxd(box, admin, setup):
     """SPEC §13.2: boxd refuses Chat requests itself, not only Open WebUI."""
     staff, ivy, admin_email = "staff@box.test", "ivy@box.test", "admin@box.test"
@@ -379,6 +444,20 @@ async def test_form_run(box, admin, setup):
     path, sent = box.engine.requests[-1]
     assert path == "/v1/chat/completions" and sent["model"] == "qwen2.5:0.5b"
     assert sent["messages"][0] == {"role": "system", "content": "Write warm, short letters."}
+    assert "temperature" not in sent
+
+    form = (await admin.get("/api/ui/forms")).json()[0]
+    r = await admin.put(f"/api/ui/forms/{form['id']}",
+                        json={**LETTER, "group_ids": [setup["group"]["id"]],
+                              "model_settings": {"temperature": 0.7, "top_p": 0.5}})  # fmt: skip
+    assert r.status_code == 200, r.text
+    assert (await staff.post("/api/ui/forms/run/patient-letter",
+                             json={"values": values})).status_code == 200  # fmt: skip
+    sent = box.engine.requests[-1][1]
+    assert (sent["temperature"], sent["top_p"]) == (0.7, 0.5)
+    r = await admin.put(f"/api/ui/forms/{form['id']}",
+                        json={**LETTER, "model_settings": {"temperature": -1}})  # fmt: skip
+    assert r.status_code == 400
 
     # Recorded under the built-in Forms app, labelled with the form and the person.
     await box.app.state.recorder.flush()

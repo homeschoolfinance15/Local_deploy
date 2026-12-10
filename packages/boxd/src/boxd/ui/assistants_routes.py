@@ -38,7 +38,7 @@ class AssistantOut(AssistantIn):
         return cls(
             id=a.id, slug=a.slug, name=a.name, base_model=a.base_model,
             instructions=a.instructions, welcome=a.welcome, starters=a.starters,
-            group_ids=sorted(group_ids), enabled=a.enabled,
+            group_ids=sorted(group_ids), enabled=a.enabled, model_settings=a.model_settings,
             created_at=a.created_at, updated_at=a.updated_at,
         )  # fmt: skip
 
@@ -131,6 +131,7 @@ class FormOut(FormIn):
             id=f.id, slug=f.slug, name=f.name, description=f.description,
             base_model=f.base_model, instructions=f.instructions, fields=f.fields,
             template=f.template, group_ids=sorted(group_ids), enabled=f.enabled,
+            model_settings=f.model_settings,
             created_at=f.created_at, updated_at=f.updated_at,
         )  # fmt: skip
 

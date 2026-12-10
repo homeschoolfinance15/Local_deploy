@@ -52,6 +52,7 @@ class FormIn(BaseModel):
     template: str
     group_ids: list[int] = Field(default_factory=list)
     enabled: bool = True
+    model_settings: items.ModelSettings = Field(default_factory=items.ModelSettings)
 
 
 def _clean_fields(fields: list[FieldIn]) -> list[dict[str, Any]]:
@@ -111,6 +112,7 @@ async def save_form(
     instructions = items.clean_instructions(data.instructions)
     fields = _clean_fields(data.fields)
     template = check_template(data.template, {f["key"] for f in fields})
+    model_settings = items.clean_settings(data.model_settings)
     group_ids = await items.check_groups(session, data.group_ids)
     if form is None or data.base_model != form.base_model:
         await items.check_base_model(session, engine, data.base_model)
@@ -126,6 +128,7 @@ async def save_form(
     form.instructions = instructions
     form.fields = fields
     form.template = template
+    form.model_settings = model_settings
     form.enabled = data.enabled
     form.updated_at = utcnow()
     await session.flush()
@@ -193,7 +196,9 @@ async def run(
         messages.append({"role": "system", "content": form.instructions})
     messages.append({"role": "user", "content": prompt})
     model = await items.engine_model(session, form.base_model)
-    body = {"model": form.slug, "messages": messages, "stream": False}
+    body = items.apply_settings(
+        {"model": form.slug, "messages": messages, "stream": False}, form.model_settings
+    )
     app = await ensure_forms_app(session)
     call_id, started, t0 = str(uuid.uuid4()), time.time(), time.monotonic()
     data: dict[str, Any] | None = None

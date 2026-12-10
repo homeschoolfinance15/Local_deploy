@@ -22,6 +22,9 @@ export type Group = {
   member_ids: number[];
   created_at: string;
 };
+/** An assistant's or form's model settings; null = the model's default. */
+export type ModelSettings = { temperature: number | null; top_p: number | null; max_tokens: number | null };
+export const NO_MODEL_SETTINGS: ModelSettings = { temperature: null, top_p: null, max_tokens: null };
 export type AssistantInput = {
   name: string;
   slug: string;
@@ -31,6 +34,7 @@ export type AssistantInput = {
   starters: string[];
   group_ids: number[];
   enabled: boolean;
+  model_settings: ModelSettings;
 };
 export type Assistant = AssistantInput & { id: number; created_at: string; updated_at: string };
 export type FieldType = "text" | "long_text" | "dropdown";
@@ -52,6 +56,7 @@ export type FormInput = {
   template: string;
   group_ids: number[];
   enabled: boolean;
+  model_settings: ModelSettings;
 };
 export type FormRow = FormInput & { id: number; created_at: string; updated_at: string };
 export type BaseModels = { models: { name: string; label: string }[]; error: string | null };

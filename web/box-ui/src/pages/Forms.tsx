@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type BaseModels, type FieldType, type FormField, type FormInput, type FormRow, type Group } from "../api";
+import { api, NO_MODEL_SETTINGS, type BaseModels, type FieldType, type FormField, type FormInput, type FormRow, type Group } from "../api";
 import { CopyButton, ErrorNote, Link, errorText, useAction } from "../ui";
-import { BaseModelSelect, GroupChecks, groupNames, slugify } from "./Assistants";
+import { BaseModelSelect, GroupChecks, ModelSettingsFields, groupNames, slugify } from "./Assistants";
 
 const FIELD_TYPES: { value: FieldType; label: string }[] = [
   { value: "text", label: "Short text" },
@@ -26,6 +26,7 @@ const EMPTY: FormInput = {
   template: "{{details}}",
   group_ids: [],
   enabled: true,
+  model_settings: NO_MODEL_SETTINGS,
 };
 
 /** Admin page: build forms (SPEC §13.2). */
@@ -303,6 +304,7 @@ function FormEditor({
         Model
         <BaseModelSelect models={models} value={f.base_model} onChange={(base_model) => set({ base_model })} />
       </label>
+      <ModelSettingsFields value={f.model_settings} onChange={(model_settings) => set({ model_settings })} />
       <fieldset>
         <legend>Who can use it</legend>
         <GroupChecks groups={groups} value={f.group_ids} onChange={(group_ids) => set({ group_ids })} />

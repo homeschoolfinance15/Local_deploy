@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, chatUrl, type Assistant, type AssistantInput, type BaseModels, type BoxInfo, type Group } from "../api";
+import {
+  api,
+  chatUrl,
+  NO_MODEL_SETTINGS,
+  type Assistant,
+  type AssistantInput,
+  type BaseModels,
+  type BoxInfo,
+  type Group,
+  type ModelSettings,
+} from "../api";
 import { ErrorNote, Link, useAction } from "../ui";
 
 /** "Front desk (Billing)" → "front-desk-billing": a suggested id for a new item. */
@@ -71,6 +81,44 @@ export function BaseModelSelect({
   );
 }
 
+/** Temperature, Top P and answer length; blank = the model's default (SPEC §13.2). */
+export function ModelSettingsFields({
+  value,
+  onChange,
+}: {
+  value: ModelSettings;
+  onChange: (v: ModelSettings) => void;
+}) {
+  const anySet = Object.values(value).some((v) => v !== null);
+  const field = (key: keyof ModelSettings, label: string, props: { min: number; max: number; step: number }) => (
+    <label>
+      {label}
+      <input
+        type="number"
+        className="num"
+        {...props}
+        value={value[key] ?? ""}
+        placeholder="default"
+        onChange={(e) => onChange({ ...value, [key]: e.target.value === "" ? null : Number(e.target.value) })}
+      />
+    </label>
+  );
+  return (
+    <details open={anySet}>
+      <summary>Model settings (optional)</summary>
+      <p className="muted small-text">
+        Leave blank to use the model's defaults. These replace whatever an app or a Chat user sets.
+        Lower temperature = more predictable answers.
+      </p>
+      <div className="settings-row">
+        {field("temperature", "Temperature (0–2)", { min: 0, max: 2, step: 0.05 })}
+        {field("top_p", "Top P (0.01–1)", { min: 0.01, max: 1, step: 0.01 })}
+        {field("max_tokens", "Longest answer (tokens)", { min: 1, max: 32768, step: 1 })}
+      </div>
+    </details>
+  );
+}
+
 const EMPTY: AssistantInput = {
   name: "",
   slug: "",
@@ -80,6 +128,7 @@ const EMPTY: AssistantInput = {
   starters: [],
   group_ids: [],
   enabled: true,
+  model_settings: NO_MODEL_SETTINGS,
 };
 
 export function Assistants({ info }: { info: BoxInfo }) {
@@ -254,6 +303,7 @@ function AssistantEditor({
         Model
         <BaseModelSelect models={models} value={a.base_model} onChange={(base_model) => set({ base_model })} />
       </label>
+      <ModelSettingsFields value={a.model_settings} onChange={(model_settings) => set({ model_settings })} />
       <label>
         Instructions
         <span className="muted small-text">

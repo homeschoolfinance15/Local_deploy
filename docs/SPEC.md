@@ -1,6 +1,6 @@
 # Remote Deploy — Product & Technical Spec (v1)
 
-Status: milestones 1-8 built; 9 (catalog & lab, Ubuntu USB, GPU paths) next. Last updated: 2026-12-09 (milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
+Status: milestones 1-8 built; milestone 8 follow-ups in progress (§13.2: model settings done), then 9 (catalog & lab, Ubuntu USB, AMD GPUs). Last updated: 2026-12-09 (model settings per assistant and form, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
 Internals (modules, schemas, algorithms): see [ARCHITECTURE.md](ARCHITECTURE.md).
 Placeholders: `<domain>` = the operator's company domain (e.g. `yourco.com`).
 
@@ -451,14 +451,14 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 - Reserved names: "Everyone" (Chat's placeholder, below) and "Admins".
 
 **Assistants** (admin page **Assistants**)
-- Fields: **name** (shown in Chat), **id** (lowercase letters, digits and dashes, e.g. `front-desk`; it becomes the model name; fixed after creation; can't be an alias or an installed model's name), **base model** (`assistant`, which follows the default chat model, or any installed chat model), **instructions** (system prompt, up to 20,000 characters), optional **welcome text** and up to **4 starter questions** (shown on a new chat), **groups**, **on/off**.
-- **Each assistant is its own model served by `boxd`**, like an alias. `boxd` adds the instructions to every request (as the first system message; merged into a system message the request already starts with) and sends it to the base model. So the instructions live only in `boxd`: Open WebUI never stores them, and every chat with an assistant is recorded as traces labelled with it (agent label `assistant:<id>`, so Training data shows *Open WebUI → model → assistant:front-desk*). Traces store the request as the model saw it, instructions included.
+- Fields: **name** (shown in Chat), **id** (lowercase letters, digits and dashes, e.g. `front-desk`; it becomes the model name; fixed after creation; can't be an alias or an installed model's name), **base model** (`assistant`, which follows the default chat model, or any installed chat model), **instructions** (system prompt, up to 20,000 characters), optional **welcome text** and up to **4 starter questions** (shown on a new chat), **groups**, **on/off**, optional **model settings**: temperature (0–2), Top P and the longest answer (tokens); blank = the model's default.
+- **Each assistant is its own model served by `boxd`**, like an alias. `boxd` adds the instructions to every request (as the first system message; merged into a system message the request already starts with), puts in its model settings (they replace what the request sends: the admin decides, not the app or the person in Chat) and sends it to the base model. So the instructions live only in `boxd`: Open WebUI never stores them, and every chat with an assistant is recorded as traces labelled with it (agent label `assistant:<id>`, so Training data shows *Open WebUI → model → assistant:front-desk*). Traces store the request as the model saw it, instructions included.
 - **Access is checked twice.** Open WebUI only lists a model for people it was shared with (sync, below). And `boxd` refuses a Chat request itself: Open WebUI forwards the person's email (`X-OpenWebUI-User-Email`), and `boxd` answers 403 unless that control-panel user is an admin or in one of the assistant's groups (or, for the plain chat aliases, in Power users). A Chat request without that header is refused for assistants and chat aliases. Other apps (API keys) may call assistants by name: an app key already has the whole API.
 - Off, or deleted: not served (404), gone from Chat and from My assistants. The Models page refuses to remove a model an assistant or form uses.
 - Assistants answer chat completions only (`/v1/completions` and `/v1/embeddings` → 400).
 
 **Forms** (admin page **Forms**)
-- Fields: name, id, short description, base model, instructions (system prompt), **fields** (up to 20: short text, long text, dropdown with options; each with a label, a key, required yes/no, help text), a **prompt template** with `{{key}}` placeholders (every placeholder must be a field; checked when saving), groups, on/off.
+- Fields: name, id, short description, base model, instructions (system prompt), model settings (as for assistants), **fields** (up to 20: short text, long text, dropdown with options; each with a label, a key, required yes/no, help text), a **prompt template** with `{{key}}` placeholders (every placeholder must be a field; checked when saving), groups, on/off.
 - Employees open `http://<box>/forms/<id>`: our own page in the control panel, behind the `boxd` login. They fill it in and press **Run**; `boxd` checks access, fills the template (values inserted as typed), sends instructions + filled prompt to the base model and shows the answer with a copy button. The call is recorded as a trace of the built-in app **Forms** (agent label `form:<id>`). There is no form history in milestone 8: copy the answer.
 - Later: file-upload fields (with document extraction), streamed answers, a history of runs.
 
@@ -479,7 +479,7 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 - **Only the client's admin builds assistants and forms.** Templates pushed by the operator from the Command Center come later.
 - **Office network only.** Reaching assistants from home is out of scope (§7.7).
 
-**Later:** assistants with documents (knowledge/RAG: an Open WebUI knowledge collection shared the same way, or document search in `boxd`; the data model keeps a place for it, ARCHITECTURE §3.4, and it is untested), operator templates, form uploads and history, per-assistant model settings (temperature), usage stats per assistant.
+**Later:** assistants with documents (knowledge/RAG: an Open WebUI knowledge collection shared the same way, or document search in `boxd`; the data model keeps a place for it, ARCHITECTURE §3.4, and it is untested), operator templates, form uploads and history, usage stats per assistant. (Model settings per assistant and form: added 2026-12-09.)
 
 ---
 

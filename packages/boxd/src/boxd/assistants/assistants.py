@@ -34,6 +34,7 @@ class AssistantIn(BaseModel):
     starters: list[str] = Field(default_factory=list)
     group_ids: list[int] = Field(default_factory=list)
     enabled: bool = True
+    model_settings: items.ModelSettings = Field(default_factory=items.ModelSettings)
 
 
 def _clean_starters(starters: list[str]) -> list[str]:
@@ -68,6 +69,7 @@ async def save_assistant(
     if len(welcome) > MAX_WELCOME:
         raise ValueError(f"The welcome text can be at most {MAX_WELCOME} characters.")
     starters = _clean_starters(data.starters)
+    model_settings = items.clean_settings(data.model_settings)
     group_ids = await items.check_groups(session, data.group_ids)
     if assistant is None or data.base_model != assistant.base_model:
         await items.check_base_model(session, engine, data.base_model)
@@ -81,6 +83,7 @@ async def save_assistant(
     assistant.instructions = instructions
     assistant.welcome = welcome
     assistant.starters = starters
+    assistant.model_settings = model_settings
     assistant.enabled = data.enabled
     assistant.updated_at = utcnow()
     await session.flush()

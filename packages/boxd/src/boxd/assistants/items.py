@@ -1,8 +1,10 @@
 """What assistants and forms share: ids, base models and the groups that may use them."""
 
+import math
 import re
 from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +14,7 @@ from remote_deploy_shared import CATEGORY_CAPABILITY, Category
 
 MAX_NAME = 100
 MAX_INSTRUCTIONS = 20_000
+MAX_ANSWER_TOKENS = 32_768
 _SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 
 
@@ -39,6 +42,45 @@ def clean_instructions(text: str) -> str:
     if len(text) > MAX_INSTRUCTIONS:
         raise ValueError(f"Instructions can be at most {MAX_INSTRUCTIONS:,} characters.")
     return text
+
+
+class ModelSettings(BaseModel):
+    """An assistant's or form's model settings (SPEC §13.2). None = the model's default.
+    They replace whatever a request sends for the same setting."""
+
+    temperature: float | None = None
+    top_p: float | None = None
+    max_tokens: int | None = None
+
+
+def clean_settings(settings: ModelSettings) -> dict[str, Any]:
+    """The settings that are set, checked. Raises ValueError."""
+
+    def number(value: float | None, low: float, high: float, what: str) -> float | None:
+        if value is None:
+            return None
+        if not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f"{what} must be between {low:g} and {high:g}.")
+        return value
+
+    out: dict[str, Any] = {
+        "temperature": number(settings.temperature, 0, 2, "Temperature"),
+        "top_p": number(settings.top_p, 0.01, 1, "Top P"),
+    }
+    if settings.max_tokens is not None and not 1 <= settings.max_tokens <= MAX_ANSWER_TOKENS:
+        raise ValueError(f"The answer length must be between 1 and {MAX_ANSWER_TOKENS:,} tokens.")
+    out["max_tokens"] = settings.max_tokens
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def apply_settings(body: dict[str, Any], settings: dict[str, Any] | None) -> dict[str, Any]:
+    """A chat request with the item's settings in place of the request's own."""
+    if not settings:
+        return body
+    out = {**body, **settings}
+    if "max_tokens" in settings:
+        out.pop("max_completion_tokens", None)  # the newer name for the same limit
+    return out
 
 
 async def check_base_model(session: AsyncSession, engine: Engine, base_model: str) -> None:

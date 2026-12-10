@@ -24,6 +24,7 @@ from boxd.assistants.assistants import (
     resolve_target,
     with_instructions,
 )
+from boxd.assistants.items import apply_settings
 from boxd.auth.api_keys import OPEN_WEBUI_PRESET, authenticate
 from boxd.db import Database
 from boxd.db.tables import App
@@ -227,10 +228,13 @@ async def _forward(request: Request, app: App, path: str, streamable: bool = Tru
         # Open WebUI's background tasks (titles, tags, follow-ups) expect a fixed answer
         # format, so they get the plain model.
         if not capture.is_background(body.get("messages") or []):
-            body = {
-                **body,
-                "messages": with_instructions(body.get("messages"), assistant.instructions),
-            }
+            body = apply_settings(
+                {
+                    **body,
+                    "messages": with_instructions(body.get("messages"), assistant.instructions),
+                },
+                assistant.model_settings,
+            )
     trace = _CallTrace(request, app, path, body, model, agent)
     upstream_body = {**body, "model": model}
     headers = {CALL_ID_HEADER: call_id}

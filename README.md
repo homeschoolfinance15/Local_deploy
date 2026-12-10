@@ -17,6 +17,8 @@ What and why: [docs/SPEC.md](docs/SPEC.md). How the code is structured: [docs/AR
 | 6. box-manager (Linux): `get.sh` + resumable install chain, release manifest, systemd units, admin socket, Access (support SSH grant/revoke, sessions log, client SSH password), Tailscale join, Wi-Fi, always-on, firewall, console status screen, `boxctl` | done |
 | 7. Updates: signed releases from CI (GitHub Releases), CC imports + stages (lab → beta → stable), pins, Update now; box-manager verify/download/backup/switch/health/rollback, self-update; get.sh signature check; What's new | done |
 | 8. Assistants + employee lockdown: groups (Power users), assistants as `boxd` models with access checks, Open WebUI sync (hidden admin, strict defaults, groups header), My assistants home, forms | done |
+| 8 follow-ups (SPEC §13.2): model settings per assistant and form (temperature, Top P, longest answer) | done |
+| 8 follow-ups: usage stats, form history + streaming, form uploads, assistants with documents, operator templates | in progress |
 
 ## Layout
 
