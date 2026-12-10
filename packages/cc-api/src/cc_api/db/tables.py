@@ -1,6 +1,5 @@
 """Command Center tables (ARCHITECTURE §5). Every change here needs a matching Alembic
-migration in ``db/migrations/versions``; ``tests/test_cc_service.py`` fails on drift.
-Catalog and lab arrive with milestone 9."""
+migration in ``db/migrations/versions``; ``tests/test_cc_service.py`` fails on drift."""
 
 from datetime import datetime
 from typing import Any, ClassVar
@@ -190,3 +189,19 @@ class CCSetting(Base):
 
     key: Mapped[str] = mapped_column(String(100), primary_key=True)
     value: Mapped[Any] = mapped_column(JSON)
+
+
+class CatalogEntryRow(Base):
+    """One model in the operator's catalog (SPEC §14.1). ``entry`` is a
+    ``remote_deploy_shared.catalog.CatalogEntry``; only published entries reach boxes and
+    the New box wizard."""
+
+    __tablename__ = "catalog_entries"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True)
+    ref: Mapped[str] = mapped_column(String(200), unique=True)  # normalized (with a tag)
+    entry: Mapped[dict[str, Any]]
+    published: Mapped[bool] = mapped_column(default=False)
+    position: Mapped[int] = mapped_column(default=0)  # order on the page and for boxes
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)

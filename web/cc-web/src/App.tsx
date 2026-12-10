@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, api, onUnauthorized, type Operator } from "./api";
 import { BoxDetail } from "./pages/BoxDetail";
+import { Catalog } from "./pages/Catalog";
 import { ClientDetail, Clients } from "./pages/Clients";
 import { Fleet } from "./pages/Fleet";
 import { ChangePassword, Login } from "./pages/Login";
@@ -14,6 +15,7 @@ const NAV = [
   { path: "/", label: "Fleet" },
   { path: "/new", label: "New box" },
   { path: "/clients", label: "Clients" },
+  { path: "/catalog", label: "Catalog" },
   { path: "/releases", label: "Releases" },
   { path: "/settings", label: "Settings" },
 ];
@@ -61,6 +63,7 @@ export function App() {
   else if ((m = match("/boxes/:id/card", path))) content = <SetupCard id={Number(m.id)} />;
   else if (path === "/clients") content = <Clients />;
   else if ((m = match("/clients/:id", path))) content = <ClientDetail key={m.id} id={Number(m.id)} />;
+  else if (path === "/catalog") content = <Catalog />;
   else if (path === "/releases") content = <Releases />;
   else if (path === "/settings") content = <Settings me={me} onMe={setMe} />;
   else content = <h1>Not found</h1>;

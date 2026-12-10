@@ -7,22 +7,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cc_api import catalog as cc_catalog
 from cc_api import fleet, provisioning
 from cc_api.db import utcnow
 from cc_api.db.tables import Box, BoxConfigRow, BoxEvent, Client, Operator
 from cc_api.deps import current_operator, db_session
 from cc_api.provisioning import BoxSpecIn, PlannedHardware
 from cc_api.qr import qr_svg
-from remote_deploy_shared.catalog import Catalog, Category, fit, model_memory_budget
+from remote_deploy_shared.catalog import Category, fit, model_memory_budget
 from remote_deploy_shared.device import KNOWN_FLAGS, ModelPlan
 from remote_deploy_shared.hardware import HardwareProfile
 from remote_deploy_shared.machines import MACHINE_LABELS, MachineType
 
 router = APIRouter(dependencies=[Depends(current_operator)])
-
-
-def _catalog(request: Request) -> Catalog:
-    return request.app.state.catalog
 
 
 def hardware_summary(hw: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -150,8 +147,10 @@ async def box_events(box_id: int, session: AsyncSession = Depends(db_session)) -
 
 
 @router.get("/wizard/options")
-async def wizard_options(request: Request) -> dict[str, Any]:
-    catalog = _catalog(request)
+async def wizard_options(
+    request: Request, session: AsyncSession = Depends(db_session)
+) -> dict[str, Any]:
+    catalog = await cc_catalog.published(session)
     return {
         "machine_types": [{"id": m.value, "label": MACHINE_LABELS[m]} for m in MachineType],
         "catalog_version": catalog.version,
@@ -174,7 +173,7 @@ async def wizard_plan(
 ) -> dict[str, Any]:
     """Catalog entries with fit for this machine, the memory/disk budget, suggestions,
     and (with ``models``) the same checks Create runs."""
-    catalog = _catalog(request)
+    catalog = await cc_catalog.published(session)
     box = await session.get(Box, body.box_id) if body.box_id else None
     spec = provisioning.BoxSpec(
         machine_type=body.machine_type,
@@ -212,7 +211,11 @@ async def create_box(
     session: AsyncSession = Depends(db_session),
 ) -> dict[str, Any]:
     box, code, warnings = await provisioning.create_box(
-        session, body, _catalog(request), op, request.app.state.settings.claim_code_days
+        session,
+        body,
+        await cc_catalog.published(session),
+        op,
+        request.app.state.settings.claim_code_days,
     )
     await session.commit()
     return {
@@ -231,10 +234,11 @@ async def update_box_config(
     session: AsyncSession = Depends(db_session),
 ) -> dict[str, Any]:
     box = await _get_box(session, box_id)
+    catalog = await cc_catalog.published(session)
     if box.status == "unassigned":
-        warnings = await provisioning.assign_box(session, box, body, _catalog(request), op)
+        warnings = await provisioning.assign_box(session, box, body, catalog, op)
     else:
-        warnings = await provisioning.update_config(session, box, body, _catalog(request), op)
+        warnings = await provisioning.update_config(session, box, body, catalog, op)
         provisioning.add_event(session, box, "config_changed", "Configuration changed", op)
     await session.commit()
     return {"box": await get_box(box.id, request, session), "warnings": warnings}

@@ -19,6 +19,8 @@ What and why: [docs/SPEC.md](docs/SPEC.md). How the code is structured: [docs/AR
 | 8. Assistants + employee lockdown: groups (Power users), assistants as `boxd` models with access checks, Open WebUI sync (hidden admin, strict defaults, groups header), My assistants home (forms: removed 2026-12-09) | done |
 | 8 follow-ups (SPEC §13.2): model settings per assistant (temperature, Top P, longest answer); usage per assistant (30 days, totals only); forms removed | done |
 | 8 follow-ups: assistants with documents, operator templates | later |
+| 9. Catalog & lab: operator catalog in the CC (draft/publish, defaults), synced to boxes | done |
+| 9. Lab verification, GGUF upload, Ubuntu USB, AMD GPUs | next |
 
 ## Layout
 

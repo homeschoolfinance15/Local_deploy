@@ -1,6 +1,6 @@
 # Remote Deploy — Product & Technical Spec (v1)
 
-Status: milestones 1-8 built (forms since removed); milestone 8 follow-ups: model settings and usage per assistant done (§13.2); next 9 (catalog & lab, Ubuntu USB, AMD GPUs). Last updated: 2026-12-09 (forms removed; model settings and usage per assistant, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
+Status: milestones 1-8 built (forms since removed); milestone 8 follow-ups: model settings and usage per assistant done (§13.2); milestone 9 in progress: the operator's catalog done (§8.4, §14.1); lab, GGUF upload, Ubuntu USB and AMD GPUs next. Last updated: 2026-12-09 (operator catalog synced to boxes; forms removed; model settings and usage per assistant, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
 Internals (modules, schemas, algorithms): see [ARCHITECTURE.md](ARCHITECTURE.md).
 Placeholders: `<domain>` = the operator's company domain (e.g. `yourco.com`).
 
@@ -259,6 +259,7 @@ Aliases in v1: `assistant` (chat) and `embed` (embeddings; required for document
 - **Upload**: GGUF file (e.g. their fine-tune).
 - Pre-checks: disk space and memory fit vs. the hardware profile.
 - Labels: **Verified** (catalog) vs **Added by you** (best-effort support).
+- **Where the catalog comes from:** a seed catalog ships with the code; the Command Center starts from a copy of it and the operator edits it there (§14.1). Only published entries leave the CC. Each published change gives the catalog a new version (`cc-1`, `cc-2`, …); a box sees the version in its config and fetches the new catalog (`GET /device/catalog`) on its next check, keeps it, and uses it after restarts. Boxes not connected to a CC keep the seed catalog. Removing a model from the catalog only changes its label on boxes that have it installed (it keeps working).
 
 ### 8.5 Engines
 An engine interface lets new engines slot in behind the same API (ARCHITECTURE §3.1). v1: Ollama. Later: whisper.cpp (dictation), a TTS engine, **vLLM** as a "high-traffic" option for boxes with many concurrent users/agents on NVIDIA (chosen per box in the CC, invisible to apps).
@@ -368,6 +369,7 @@ Each entry: `{version, url, sha256, size}`. `url` is relative to the manifest (o
 | Enroll | `box-manager` | once | claim code + hardware profile → device ID, token, config, Tailscale key |
 | Install progress | `box-manager` | during install | step + status for the live wizard view |
 | Config sync | `boxd` | every 5 min (ETag); within 60 s when heartbeats run (the heartbeat reply carries the current config ETag) | catalog version, feature flags, settings; the request says whether health sharing is on, so the CC shows "Reporting off" without heartbeats |
+| Catalog | `boxd` | when the config's catalog version differs from the box's | the published model catalog (≤ 300 models; ETag = version) |
 | Heartbeat | `boxd` | every 60 s, **only if health sharing is on** | see §12.2 |
 | Update check-in | `box-manager` | every 15 min, **always** | box ID + current versions → desired release + the operator's current support keys (none for unassigned machines) |
 | Remote access | `box-manager` | at each check-in until Tailscale is joined | → one-time Tailscale key, or why there isn't one (rate-limited: 1 key per box per 10 min) |
@@ -490,7 +492,7 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 |---|---|
 | **Fleet** | Every box: online / offline / reporting off; release; hardware; default models; GPU/memory/disk; request volume; errors; tunnel + support-access status; alerts (offline > 1 h, disk > 90 %, GPU errors, engine down, install failed; failed update with milestone 7); box detail with charts |
 | **New box** | Wizard (§6.1), claim codes, per-machine instructions, live install progress, setup card/sticker PDF, unassigned machines |
-| **Catalog** | Model entries (source: Ollama tag or HF GGUF; size; min memory; context; license; plain-language copy); verification results per hardware type with benchmarks; publish/unpublish |
+| **Catalog** | Model entries per category (source: Ollama tag or HF GGUF; download size; memory needed; context; languages; license; speed and quality; plain-language copy); draft or published; the suggested defaults per category, best first (a published default can't be unpublished, removed, or change model or category until it's taken out of the defaults); the catalog version and how many ready boxes have it; verification results per hardware type with benchmarks (with the lab) |
 | **Lab** | Lab boxes (one per hardware type at the operator's site) run verification jobs: pull, load, test prompts through the gateway, measure speed and memory |
 | **Releases** | Releases registered by CI; staged rollouts; pins; update windows; failures |
 | **Clients** | Client records, their boxes, notes, feature flags, support-access status and last support session |
@@ -561,7 +563,7 @@ Most of the system can be built and tested on one laptop (the operator's dev mac
 /installer/get.sh        bootstrap script
 /installer/ubuntu-usb    autoinstall config + ISO build
 /build                   per-platform bundle builder (+ pinned Open WebUI lock)
-/packages/shared/…/catalog.yaml   seed catalog (YAML; box and CC both read it)
+/packages/shared/…/catalog.yaml   seed catalog (YAML; boxd's fallback, and the CC's starting copy)
 /deploy                  docker-compose (CC prod + dev)
 /docs                    SPEC.md, ARCHITECTURE.md
 ```

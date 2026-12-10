@@ -108,3 +108,45 @@ async def test_wizard_to_fleet(cc, box_app, monkeypatch):
     await cc.client.post(f"/api/boxes/{box_id}/revoke")
     assert await sync.sync_config() == sync_service.REVOKED_INTERVAL
     assert sync.revoked
+
+
+async def test_catalog_reaches_the_box(cc, box_app):
+    """Operator publishes a model → the box's next config check fetches the catalog, keeps
+    it across restarts, and the CC sees the box is current."""
+    out = await cc.create_box()
+    async with cc.device() as dev:
+        resp = await dev.enroll(
+            EnrollRequest(claim_code=out["claim_code"], hardware=SPARK_HW, hostname="spark")
+        )
+    save_identity(
+        box_app.state.settings.data_dir, DeviceIdentity(resp.device_id, resp.device_token)
+    )
+    sync = box_app.state.sync
+    seed_version = box_app.state.catalog.version
+    await sync.sync_config()
+    assert box_app.state.catalog.version == seed_version, "same version: nothing fetched"
+
+    entry = {
+        "ref": "acme-llm:8b",
+        "name": "Acme LLM 8B",
+        "category": "chat",
+        "summary": "Made for this test.",
+        "size_bytes": "5GB",
+        "min_memory_bytes": "7GB",
+    }
+    r = await cc.client.post("/api/catalog", json={"entry": entry, "published": True})
+    assert r.status_code == 201
+    assert (await cc.client.get("/api/catalog")).json()["boxes"]["current"] == 0
+    assert await sync.sync_config() == sync_service.CONFIG_INTERVAL
+    assert box_app.state.catalog.version == "cc-1"
+    assert box_app.state.catalog.entry("acme-llm:8b").name == "Acme LLM 8B"
+    box = (await cc.client.get(f"/api/boxes/{out['box']['id']}")).json()
+    assert box["versions"]["catalog"] == "cc-1"
+    assert await sync.sync_config() == sync_service.CONFIG_INTERVAL  # nothing new
+
+    # Kept in sync_state: a restarted boxd starts with the CC's catalog.
+    restarted = create_box_app(
+        box_app.state.settings, engine=FakeEngine(), hardware=SPARK_HW, cc_transport=None
+    )
+    async with restarted.router.lifespan_context(restarted):
+        assert restarted.state.catalog.version == "cc-1"

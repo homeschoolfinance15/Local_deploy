@@ -55,7 +55,6 @@ HEARTBEAT_INTERVAL_S = 60
 # Generic-USB machines waiting to be assigned; more enrollments are refused (M18).
 MAX_UNASSIGNED = 25
 USB_KEY_SETTING = "usb_enrollment_key_hash"
-CATALOG_VERSION_SETTING = "catalog_version"
 SUPPORT_KEYS_SETTING = "support_ssh_keys"
 
 
@@ -606,11 +605,6 @@ def device_config(
 def config_etag(config: DeviceConfig) -> str:
     raw = json.dumps(config.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     return '"' + hashlib.sha256(raw.encode()).hexdigest()[:32] + '"'
-
-
-async def catalog_version(session: AsyncSession, catalog: Catalog) -> str:
-    row = await session.get(CCSetting, CATALOG_VERSION_SETTING)
-    return row.value if row else catalog.version
 
 
 def add_event(

@@ -5,6 +5,7 @@ import asyncio
 import itertools
 import logging
 from contextlib import asynccontextmanager, suppress
+from functools import partial
 
 import httpx
 from fastapi import FastAPI
@@ -22,6 +23,7 @@ from boxd.models.catalog import seed_catalog
 from boxd.models.jobs import JobManager
 from boxd.settings import Settings
 from boxd.sync.service import SyncService
+from boxd.sync.state import stored_catalog
 from boxd.system.hardware import detect_hardware
 from boxd.traces.recorder import Recorder
 from boxd.ui.headers import PANEL_HEADERS, SecurityHeaders
@@ -102,7 +104,8 @@ def create_app(
         except Exception:  # the control panel and API still work without Chat
             log.exception("could not prepare Open WebUI's configuration")
         app.state.engine = engine or make_engine(settings)
-        app.state.catalog = seed_catalog()
+        async with app.state.db.session() as session:
+            app.state.catalog = await stored_catalog(session) or seed_catalog()
         app.state.hardware = hardware or await asyncio.to_thread(detect_hardware, settings.data_dir)
         app.state.jobs = JobManager(app.state.db, app.state.engine)
         pinning = asyncio.create_task(keep_defaults_loaded(app.state.db, app.state.engine))
@@ -114,7 +117,9 @@ def create_app(
             app.state.gateway_stats,
             transport=cc_transport,
             manager=app.state.manager,
+            catalog=app.state.catalog,
         )
+        app.state.sync.on_catalog = partial(setattr, app.state, "catalog")
         app.state.sync.start()
         app.state.owui_sync = OpenWebUISync(settings, app.state.db, transport=owui_transport)
         app.state.owui_sync.start()

@@ -819,3 +819,10 @@ figure.chart svg {
   white-space: pre-wrap;
   line-height: 1.5;
 }
+ol.defaults {
+  margin: 0.4rem 0;
+  padding-left: 1.4rem;
+}
+ol.defaults li {
+  margin: 0.25rem 0;
+}
