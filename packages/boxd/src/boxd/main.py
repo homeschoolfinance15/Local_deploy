@@ -21,6 +21,7 @@ from boxd.manager_client import DevManager, ManagerClient, make_manager
 from boxd.models.aliases import load_missing_defaults
 from boxd.models.catalog import seed_catalog
 from boxd.models.jobs import JobManager
+from boxd.models.upload import clear_leftovers
 from boxd.settings import Settings
 from boxd.sync.service import SyncService
 from boxd.sync.state import stored_catalog
@@ -107,6 +108,7 @@ def create_app(
         async with app.state.db.session() as session:
             app.state.catalog = await stored_catalog(session) or seed_catalog()
         app.state.hardware = hardware or await asyncio.to_thread(detect_hardware, settings.data_dir)
+        await asyncio.to_thread(clear_leftovers, settings.data_dir)
         app.state.jobs = JobManager(app.state.db, app.state.engine)
         pinning = asyncio.create_task(keep_defaults_loaded(app.state.db, app.state.engine))
         app.state.sync = SyncService(

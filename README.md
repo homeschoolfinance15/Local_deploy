@@ -20,7 +20,9 @@ What and why: [docs/SPEC.md](docs/SPEC.md). How the code is structured: [docs/AR
 | 8 follow-ups (SPEC §13.2): model settings per assistant (temperature, Top P, longest answer); usage per assistant (30 days, totals only); forms removed | done |
 | 8 follow-ups: assistants with documents, operator templates | later |
 | 9. Catalog & lab: operator catalog in the CC (draft/publish, defaults), synced to boxes | done |
-| 9. Lab verification, GGUF upload, Ubuntu USB, AMD GPUs | next |
+| 9. GGUF upload on the box's Models page | done |
+| 9. Lab verification (lab boxes test catalog models) | postponed |
+| 9. Ubuntu USB, AMD GPUs | next |
 
 ## Layout
 

@@ -226,3 +226,134 @@ async def test_two_first_installs_of_a_category_dont_race(box, monkeypatch):
     await asyncio.gather(*list(jobs._tasks.values()))
     assert (a.status, b.status) == ("done", "done"), (a.error, b.error)
     assert sorted(filter(None, [a.became_default, b.became_default])) == ["embed"]
+
+
+# ── GGUF upload ──────────────────────────────────────────────────────────────
+
+GGUF = b"GGUF" + b"\x03\0\0\0" + bytes(range(256)) * 40
+
+
+async def upload(client, name: str, data: bytes = GGUF, **kw):
+    return await client.put("/api/ui/models/upload", params={"name": name}, content=data, **kw)
+
+
+def uploads_dir(box):
+    return box.app.state.settings.data_dir / "uploads"
+
+
+async def test_upload_installs_the_file(box, admin):
+    import hashlib
+
+    r = await upload(admin, "Acme-Assistant:v1")
+    assert r.status_code == 202, r.text
+    job = r.json()
+    assert job["kind"] == "upload" and job["ref"] == "acme-assistant:v1"
+    job = await wait_job(admin, job["id"])
+    assert job["status"] == "done", job
+    assert job["category"] == "chat" and job["progress"] == 1.0
+    assert box.engine.created == [
+        ("acme-assistant:v1", "sha256:" + hashlib.sha256(GGUF).hexdigest())
+    ]
+    installed = {m["name"]: m for m in (await admin.get("/api/ui/models")).json()["installed"]}
+    assert installed["acme-assistant:v1"]["verified"] is False  # "Added by you"
+    assert list(uploads_dir(box).iterdir()) == [], "the uploaded copy is deleted"
+    assert box.app.state.jobs.upload_busy is False
+
+    # Same name again: refused before reading the file.
+    r = await upload(admin, "acme-assistant:v1")
+    assert r.status_code == 409 and "already installed" in r.json()["detail"]
+
+
+async def test_first_uploaded_embedding_model_becomes_the_default(box, admin):
+    r = await upload(admin, "my-embed")
+    job = await wait_job(admin, r.json()["id"])
+    assert job["category"] == "embed" and job["became_default"] == "embed"
+
+
+@pytest.mark.parametrize(
+    ("name", "status"),
+    [("", 400), ("a b", 400), ("hf.co/a/b", 400), ("../x", 400), ("qwen2.5:7b", 400)],
+)
+async def test_upload_rejects_bad_names(admin, name, status):
+    r = await upload(admin, name)
+    assert r.status_code == status, r.text
+
+
+async def test_upload_rejects_non_gguf_and_short_bodies(box, admin):
+    r = await upload(admin, "mine", b"PK\x03\x04" + b"\0" * 100)
+    assert r.status_code == 400 and "GGUF" in r.json()["detail"]
+    r = await upload(admin, "mine", b"GG")
+    assert r.status_code == 400
+    assert list(uploads_dir(box).iterdir()) == []
+    assert box.app.state.jobs.upload_busy is False
+
+
+async def test_upload_body_must_match_its_length(box, admin):
+    async def body():
+        yield GGUF
+
+    # A body shorter than its Content-Length (the browser went away mid-file).
+    r = await admin.put(
+        "/api/ui/models/upload",
+        params={"name": "mine"},
+        content=body(),
+        headers={"Content-Length": str(len(GGUF) + 10)},
+    )
+    assert r.status_code == 400
+    assert list(uploads_dir(box).iterdir()) == []
+    assert box.app.state.jobs.upload_busy is False
+
+
+async def test_upload_checks_disk_and_one_at_a_time(box, admin, monkeypatch):
+    monkeypatch.setattr(
+        models_routes,
+        "refresh_disk",
+        lambda hw, _path: hw.model_copy(update={"disk_free_bytes": 1_000_000}),
+    )
+    r = await upload(admin, "mine")
+    assert r.status_code == 507 and "disk" in r.json()["detail"]
+    monkeypatch.setattr(
+        models_routes,
+        "refresh_disk",
+        lambda hw, _path: hw.model_copy(update={"disk_free_bytes": 500 * 1024**3}),
+    )
+
+    box.engine.pull_gate = asyncio.Event()  # hold the import midway
+    first = (await upload(admin, "mine")).json()
+    r = await upload(admin, "other")
+    assert r.status_code == 409 and "Another model file" in r.json()["detail"]
+    r = await upload(admin, "mine")
+    assert r.status_code == 409, "same name is being installed"
+    # Cancelling the import frees the slot and deletes the file.
+    assert (await admin.delete(f"/api/ui/jobs/{first['id']}")).json()["status"] == "cancelled"
+    assert box.app.state.jobs.upload_busy is False
+    assert list(uploads_dir(box).iterdir()) == []
+    box.engine.pull_gate = None
+    job = await wait_job(admin, (await upload(admin, "other")).json()["id"])
+    assert job["status"] == "done"
+
+
+async def test_upload_when_engine_down(box, admin):
+    box.engine.down = True
+    r = await upload(admin, "mine")
+    assert r.status_code == 503
+    assert box.app.state.jobs.upload_busy is False
+
+
+async def test_upload_is_admin_only_and_needs_the_ui_header(box, admin):
+    r = await upload(admin, "mine", headers={"X-Box-UI": ""})
+    assert r.status_code == 403
+    r = await upload(box.client, "mine")
+    assert r.status_code in (401, 403)
+
+
+async def test_leftover_uploads_are_removed_at_startup(settings, tmp_path):
+    from boxd.engines import FakeEngine
+    from boxd.main import create_app
+
+    folder = settings.data_dir / "uploads"
+    folder.mkdir(parents=True)
+    (folder / "old.gguf").write_bytes(b"GGUF")
+    app = create_app(settings, engine=FakeEngine())
+    async with app.router.lifespan_context(app):
+        assert list(folder.iterdir()) == []

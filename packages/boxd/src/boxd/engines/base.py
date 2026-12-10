@@ -1,10 +1,8 @@
-"""Engine interface (ARCHITECTURE §3.1). Ollama in v1; Whisper / vLLM slot in later.
-
-``create_from_file`` (GGUF upload) arrives with the upload feature.
-"""
+"""Engine interface (ARCHITECTURE §3.1). Ollama in v1; Whisper / vLLM slot in later."""
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 
@@ -59,6 +57,11 @@ class Engine(Protocol):
     def pull(self, ref: str) -> AsyncIterator[PullProgress]:
         """Download a model (``qwen2.5:7b``, ``hf.co/user/repo:Q4_K_M``). Raises EngineError
         while iterating if the download fails. Re-pulling resumes a partial download."""
+
+    def create_from_file(self, name: str, path: Path, digest: str) -> AsyncIterator[PullProgress]:
+        """Install a local GGUF file as model ``name`` (``digest`` = ``sha256:<hex>`` of the
+        file). Progress as with ``pull`` (copying the file, then the engine's own steps);
+        raises EngineError while iterating if it fails. The caller deletes the file."""
 
     async def delete(self, model: str) -> None: ...
 

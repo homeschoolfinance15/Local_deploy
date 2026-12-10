@@ -125,7 +125,7 @@ export type ModelsOverview = {
 };
 export type Job = {
   id: string;
-  kind: "install";
+  kind: "install" | "upload";
   ref: string;
   category: Category | null;
   status: "running" | "done" | "failed" | "cancelled";
@@ -294,6 +294,37 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+/** Sends a GGUF file as the raw body (XHR, for upload progress). ``abort`` stops it. */
+export function uploadModel(
+  file: File,
+  name: string,
+  onProgress: (sent: number, total: number) => void,
+): { done: Promise<Job>; abort: () => void } {
+  const xhr = new XMLHttpRequest();
+  const done = new Promise<Job>((resolve, reject) => {
+    xhr.open("PUT", `/api/ui/models/upload?name=${encodeURIComponent(name)}`);
+    xhr.setRequestHeader("X-Box-UI", "1");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => onProgress(e.loaded, e.total || file.size);
+    xhr.onload = () => {
+      let data: any = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // not JSON
+      }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data as Job);
+      if (xhr.status === 401) unauthorizedListeners.forEach((l) => l());
+      const detail = data?.detail;
+      reject(new ApiError(xhr.status, typeof detail === "string" ? detail : `${xhr.status} ${xhr.statusText}`));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "The upload failed: the connection to the box was lost."));
+    xhr.onabort = () => reject(new ApiError(0, "Upload cancelled."));
+    xhr.send(file);
+  });
+  return { done, abort: () => xhr.abort() };
 }
 
 const get = <T>(path: string) => request<T>("GET", path);

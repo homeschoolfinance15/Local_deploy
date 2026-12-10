@@ -114,7 +114,7 @@ class Engine(Protocol):
     name: str                                   # "ollama"
     async def list_installed(self) -> list[InstalledModel]
     async def pull(self, ref: str) -> AsyncIterator[PullProgress]   # "qwen2.5:14b", "hf.co/…"
-    async def create_from_file(self, name: str, gguf_path: Path) -> None
+    async def create_from_file(self, name: str, path: Path, digest: str) -> AsyncIterator[PullProgress]
     async def delete(self, model: str) -> None
     async def load(self, model: str, pin: bool) -> None             # pin → keep_alive=-1
     async def unload(self, model: str) -> None
@@ -212,6 +212,7 @@ No redaction.
 - **Catalog** = the CC's published catalog once the box has fetched one (`sync_state.catalog`, loaded at startup), else the seed catalog shipped in `shared` (`catalog.yaml`, `Catalog` / `CatalogEntry`). `app.state.catalog` holds the current one; the sync service replaces it when a new version arrives (§3.8). Merged with installed models for the Models page. `defaults` lists preferred defaults per category (chat, embed), best first; the box suggests the first that fits. `Catalog` validates itself: at most 300 entries, no ref twice (`qwen2.5` = `qwen2.5:latest`, `normalize_ref`), every default an entry of its category.
 - **Fit** = compare entry `{size_bytes, min_memory_bytes}` against `HardwareProfile` (VRAM or unified memory, RAM, free disk) → `fits | tight | wont_fit`.
 - **Install** = in-memory job → background task streams `Engine.pull` progress → UI polls `/api/ui/jobs`. Sources: catalog ref, Ollama library name, `hf.co/<user>/<repo>:<quant>`. The first installed model of a category becomes its default.
+- **Upload** (`models/upload.py`) = `PUT /api/ui/models/upload?name=` with the raw GGUF as the body (XHR in box-ui for progress; `Content-Length` required). Checks before reading: name (a valid ref, lowercased, not `hf.co/…`, not a catalog name, not installed or installing), free disk ≥ 2 × size + 2 GB, one upload at a time (`JobManager.upload_busy`). The body is streamed to `data/uploads/<uuid>.gguf` (0700 folder) while hashing; the first bytes must be `GGUF`, the length must match. Then an `upload` job: `create_from_file` → Ollama `HEAD`/`POST /api/blobs/sha256:…` (skipped if it has the blob; copy progress every 0.5 s) → `POST /api/create {model, files: {"model.gguf": digest}}` (Ollama reads the chat template from the GGUF). The job deletes the file and clears `upload_busy` when it ends; startup deletes leftovers.
 - **Remove** = refused while the model is an alias target or still downloading.
 - **Set default** = update alias → `unload(old)` → `load(new, pin=True)`.
 - On boot: load + pin every alias target.

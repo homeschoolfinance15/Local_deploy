@@ -1,6 +1,6 @@
 # Remote Deploy — Product & Technical Spec (v1)
 
-Status: milestones 1-8 built (forms since removed); milestone 8 follow-ups: model settings and usage per assistant done (§13.2); milestone 9 in progress: the operator's catalog done (§8.4, §14.1); lab, GGUF upload, Ubuntu USB and AMD GPUs next. Last updated: 2026-12-09 (operator catalog synced to boxes; forms removed; model settings and usage per assistant, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
+Status: milestones 1-8 built (forms since removed); milestone 8 follow-ups: model settings and usage per assistant done (§13.2); milestone 9 in progress: the operator's catalog and GGUF upload done (§8.4, §14.1); the lab is postponed; Ubuntu USB and AMD GPUs next. Last updated: 2026-12-09 (GGUF upload on the box; operator catalog synced to boxes; forms removed; model settings and usage per assistant, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
 Internals (modules, schemas, algorithms): see [ARCHITECTURE.md](ARCHITECTURE.md).
 Placeholders: `<domain>` = the operator's company domain (e.g. `yourco.com`).
 
@@ -124,7 +124,7 @@ Operator enters:
 - Client, **box name** (slug: `acme-dental` → `acme-dental.local`)
 - **Machine type**: Custom PC / DGX Spark / Mac mini (the model list is filtered to what fits)
 - **Models to preload** and the **default per category**, with a live memory/disk budget
-- Optional custom model upload (GGUF) *(not built yet: comes with the catalog work, milestone 9)*
+- Optional custom model upload (GGUF) *(not built: upload it on the box's Models page instead, §8.4)*
 - Network: Ethernet only, or Ethernet + Wi-Fi (name + password)
 - Client admin email (temp password generated)
 - Defaults: health sharing on/off, trace recording on/off, model policy (§8.3), support access granted at order time yes/no. These are **defaults**: once the client changes a setting on the box, the client's choice wins and later CC changes to it are ignored.
@@ -256,7 +256,7 @@ Aliases in v1: `assistant` (chat) and `embed` (embeddings; required for document
 - **Catalog** (operator-verified): one click.
 - **Ollama library**: by name.
 - **Hugging Face**: GGUF repos via `hf.co/<user>/<repo>:<quant>`. Non-GGUF is out of scope (operator can convert as a service).
-- **Upload**: GGUF file (e.g. their fine-tune).
+- **Upload**: GGUF file (e.g. their fine-tune), from the admin's browser on the Models page, under a name they choose (not a catalog model's name, not one already installed). Only files that start like a GGUF file are accepted. The box needs free disk for about twice the file's size plus 2 GB while it imports it; one upload at a time. Progress: the upload in the browser, then an install job (copy into Ollama, Ollama reads the file). The uploaded copy is deleted when the job ends (and at startup, if one was interrupted). The first model of a category becomes its default, as with downloads.
 - Pre-checks: disk space and memory fit vs. the hardware profile.
 - Labels: **Verified** (catalog) vs **Added by you** (best-effort support).
 - **Where the catalog comes from:** a seed catalog ships with the code; the Command Center starts from a copy of it and the operator edits it there (§14.1). Only published entries leave the CC. Each published change gives the catalog a new version (`cc-1`, `cc-2`, …); a box sees the version in its config and fetches the new catalog (`GET /device/catalog`) on its next check, keeps it, and uses it after restarts. Boxes not connected to a CC keep the seed catalog. Removing a model from the catalog only changes its label on boxes that have it installed (it keeps working).

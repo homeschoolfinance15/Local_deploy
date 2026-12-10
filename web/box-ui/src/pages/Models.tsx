@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  uploadModel,
   type CatalogCard,
   type Category,
   type DefaultSlot,
@@ -21,6 +22,11 @@ const CATEGORY_LABEL: Record<Category, { title: string; help: string }> = {
   },
 };
 const FIT_LABEL = { fits: "Fits this box", tight: "Tight fit", wont_fit: "Won't fit" };
+// Upload jobs' steps in plain words (downloads show Ollama's own).
+const PHASE_LABEL: Record<string, string> = {
+  copying: "Adding the file to the model store",
+  "parsing GGUF": "Reading the model file",
+};
 
 export function Models() {
   const [data, setData] = useState<ModelsOverview | null>(null);
@@ -58,9 +64,11 @@ export function Models() {
     return () => clearInterval(t);
   }, [runningKey, refresh]);
 
+  const addJob = (job: Job) => setJobs((js) => [job, ...js.filter((j) => j.id !== job.id)]);
+
   async function install(ref: string, force = false) {
     const job = await action.run(() => api.install(ref, force));
-    if (job) setJobs((js) => [job, ...js.filter((j) => j.id !== job.id)]);
+    if (job) addJob(job);
   }
 
   if (loadError) return <ErrorNote error={`Couldn't load models: ${loadError}`} />;
@@ -116,6 +124,7 @@ export function Models() {
       ))}
 
       <AddModel onInstall={install} busy={action.busy} />
+      <UploadModel onJob={addJob} />
     </>
   );
 }
@@ -217,7 +226,7 @@ function JobRow({ job, onCancel }: { job: Job; onCancel: () => void }) {
         <b>{job.ref}</b>
         <span className={job.status === "failed" ? "bad" : job.status === "done" ? "ok" : "muted"}>
           {job.status === "running"
-            ? `${job.phase}${pct !== null ? ` · ${pct}% of ${bytes(job.total)}` : ""}`
+            ? `${PHASE_LABEL[job.phase] ?? job.phase}${pct !== null ? ` · ${pct}% of ${bytes(job.total)}` : ""}`
             : job.status === "done"
               ? `Installed${job.became_default ? ` and set as default (${job.became_default})` : ""}`
               : job.status === "failed"
@@ -396,6 +405,108 @@ function AddModel({ onInstall, busy }: { onInstall: (ref: string) => void; busy:
           Download
         </button>
       </form>
+    </section>
+  );
+}
+
+/** "My-Finetune.Q4_K_M.gguf" → "my-finetune.q4_k_m" (a valid model name to start from). */
+function nameFromFile(filename: string): string {
+  return (
+    filename
+      .replace(/\.gguf$/i, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^[^a-z0-9]+|-+$/g, "")
+      .slice(0, 100) || "my-model"
+  );
+}
+
+function UploadModel({ onJob }: { onJob: (job: Job) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [name, setName] = useState("");
+  const [sent, setSent] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const abort = useRef<(() => void) | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => () => abort.current?.(), []); // leaving the page stops the upload
+
+  async function start() {
+    if (!file || !name.trim()) return;
+    setError(null);
+    setSent(0);
+    const up = uploadModel(file, name.trim(), (s) => setSent(s));
+    abort.current = up.abort;
+    try {
+      onJob(await up.done);
+      setFile(null);
+      setName("");
+      if (input.current) input.current.value = "";
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      abort.current = null;
+      setSent(null);
+    }
+  }
+
+  return (
+    <section>
+      <h2>Upload a model file</h2>
+      <p className="muted small-text">
+        A GGUF file from your computer, e.g. a model fine-tuned for you. It's labeled “Added by
+        you”. The box needs free disk space for about twice the file's size while it imports it.
+        Keep this page open until the upload finishes.
+      </p>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          start();
+        }}
+      >
+        <input
+          ref={input}
+          type="file"
+          accept=".gguf"
+          aria-label="Model file"
+          disabled={sent !== null}
+          onChange={(e) => {
+            const f = e.target.files?.[0] ?? null;
+            setFile(f);
+            if (f) setName(nameFromFile(f.name));
+          }}
+        />
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="name, e.g. acme-assistant:v1"
+          aria-label="Model name"
+          maxLength={200}
+          disabled={sent !== null}
+        />
+        {sent === null ? (
+          <button type="submit" disabled={!file || !name.trim()}>
+            Upload
+          </button>
+        ) : (
+          <button type="button" onClick={() => abort.current?.()}>
+            Cancel
+          </button>
+        )}
+      </form>
+      {sent !== null && file && (
+        <div className="job">
+          <div className="job-head">
+            <b>{name}</b>
+            <span className="muted">
+              Uploading · {Math.round((sent / file.size) * 100)}% of {bytes(file.size)}
+            </span>
+          </div>
+          <progress value={sent} max={file.size} />
+        </div>
+      )}
+      <ErrorNote error={error} />
     </section>
   );
 }

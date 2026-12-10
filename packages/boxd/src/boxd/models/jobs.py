@@ -1,19 +1,21 @@
-"""Model install jobs (ARCHITECTURE §3.6). In memory only: an interrupted download simply
-resumes in Ollama when the install is retried. box-ui polls ``/api/ui/jobs``.
+"""Model install jobs (ARCHITECTURE §3.6): downloads, and GGUF uploads being handed to the
+engine. In memory only: an interrupted download simply resumes in Ollama when the install is
+retried; an interrupted upload has to be sent again. box-ui polls ``/api/ui/jobs``.
 """
 
 import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 from boxd.db import Database
 from boxd.db.tables import Alias
-from boxd.engines.base import Engine, EngineError, normalize_model_name
+from boxd.engines.base import Engine, EngineError, PullProgress, normalize_model_name
 from boxd.models.aliases import DefaultNotLoaded, ModelNotAllowed, set_default
 from remote_deploy_shared import CATEGORY_ALIASES, CATEGORY_CAPABILITY, Category
 
@@ -29,7 +31,7 @@ class Job:
     ref: str
     category: Category | None  # known for catalog installs; else detected after download
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
-    kind: Literal["install"] = "install"
+    kind: Literal["install", "upload"] = "install"
     status: JobStatus = "running"
     phase: str = "starting"
     completed: int = 0
@@ -75,6 +77,8 @@ class JobManager:
         self._tasks: dict[str, asyncio.Task] = {}
         # Two installs finishing together must not both create a category's first alias.
         self._default_lock = asyncio.Lock()
+        # One GGUF upload at a time, from receiving the file until the engine has it.
+        self.upload_busy = False
 
     def list(self) -> list[Job]:
         self._prune()
@@ -100,9 +104,31 @@ class JobManager:
         if existing := self.running_for(ref):
             return existing
         job = Job(ref=ref, category=category)
-        self._jobs[job.id] = job
-        self._tasks[job.id] = asyncio.create_task(self._run_install(job), name=f"install {ref}")
+        self._start(job, self.engine.pull(ref))
         return job
+
+    def start_import(self, name: str, path: Path, digest: str) -> Job:
+        """Install an uploaded GGUF file (``upload_busy`` must be set; it's cleared and the
+        file deleted when the job ends)."""
+        job = Job(ref=name, category=None, kind="upload")
+
+        async def cleanup() -> None:
+            await asyncio.to_thread(path.unlink, missing_ok=True)
+            self.upload_busy = False
+
+        self._start(job, self.engine.create_from_file(name, path, digest), cleanup)
+        return job
+
+    def _start(
+        self,
+        job: Job,
+        events: AsyncIterator[PullProgress],
+        cleanup: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        self._jobs[job.id] = job
+        self._tasks[job.id] = asyncio.create_task(
+            self._run(job, events, cleanup), name=f"{job.kind} {job.ref}"
+        )
 
     async def cancel(self, job_id: str) -> bool:
         task = self._tasks.get(job_id)
@@ -121,9 +147,14 @@ class JobManager:
             with suppress(asyncio.CancelledError):
                 await task
 
-    async def _run_install(self, job: Job) -> None:
+    async def _run(
+        self,
+        job: Job,
+        events: AsyncIterator[PullProgress],
+        cleanup: Callable[[], Awaitable[None]] | None,
+    ) -> None:
         try:
-            async for p in self.engine.pull(job.ref):
+            async for p in events:
                 job.phase = p.status
                 if p.digest and p.total:
                     job._layers[p.digest] = (p.completed, p.total)
@@ -148,6 +179,11 @@ class JobManager:
             job.error = f"Internal error: {e}"
             log.exception("installing %s failed", job.ref)
         finally:
+            if cleanup is not None:
+                try:
+                    await cleanup()
+                except Exception:
+                    log.exception("cleaning up after %s failed", job.ref)
             job.finished_at = time.time()
             self._tasks.pop(job.id, None)
 
