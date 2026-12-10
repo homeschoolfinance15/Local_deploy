@@ -1,6 +1,6 @@
 # Remote Deploy — Product & Technical Spec (v1)
 
-Status: milestones 1-8 built; milestone 8 follow-ups in progress (§13.2: model settings and usage done), then 9 (catalog & lab, Ubuntu USB, AMD GPUs). Last updated: 2026-12-09 (model settings and usage per assistant and form, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
+Status: milestones 1-8 built (forms since removed); milestone 8 follow-ups: model settings and usage per assistant done (§13.2); next 9 (catalog & lab, Ubuntu USB, AMD GPUs). Last updated: 2026-12-09 (forms removed; model settings and usage per assistant, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
 Internals (modules, schemas, algorithms): see [ARCHITECTURE.md](ARCHITECTURE.md).
 Placeholders: `<domain>` = the operator's company domain (e.g. `yourco.com`).
 
@@ -36,9 +36,8 @@ Business model: the client pays for a managed, private, on-premises AI that keep
 | **Trace / session** | A recorded API call / a group of calls forming one agent task or conversation |
 | **Release** | A signed, tested set of component versions for every platform |
 | **Claim code** | Single-use code linking a freshly installed machine to its config in the CC |
-| **Group** | A set of the client's user accounts ("Front desk"); decides which assistants and forms they get (§13.2) |
+| **Group** | A set of the client's user accounts ("Front desk"); decides which assistants they get (§13.2) |
 | **Assistant** | A ready-made chatbot the client's admin builds: base model + instructions, served by `boxd` as its own model name (§13.2) |
-| **Form** | A ready-made task: fields + prompt template, filled in on our own page (§13.2) |
 | **Power users** | Built-in group with the full Chat experience and the plain default model (§13.2) |
 
 ---
@@ -270,7 +269,7 @@ An engine interface lets new engines slot in behind the same API (ARCHITECTURE �
 
 ### 9.1 Where everything lives
 `data/` directory (Linux `/opt/remote-deploy/data`, macOS `/Library/Application Support/RemoteDeploy/data`), outside version folders, never touched by updates, backed up locally before each update.
-- `box.db`: users, login sessions, apps/keys, aliases, settings, groups, assistants, forms
+- `box.db`: users, login sessions, apps/keys, aliases, settings, groups, assistants, usage counts
 - `open-webui/`: Open WebUI's own data: chat history (`webui.db`), uploaded files, vector index (Chroma), its generated config (`open-webui.env`)
 - `traces.db`: all recorded API traffic
 - `models/`: model files
@@ -393,12 +392,12 @@ Client Settings → **Share health info** off → heartbeats stop; the CC shows 
 | Page | Contents |
 |---|---|
 | First run | Log in with temp password → set new password → welcome |
-| Home: My assistants | Everyone lands here: cards for the assistants and forms their groups give them (§13.2) |
+| Home: My assistants | Everyone lands here: cards for the assistants their groups give them (§13.2) |
 | Open Chat | Button/link to Chat (Open WebUI, §13.1) at `http://<box-name>.local:3000`, already logged in |
 | Models | Catalog by category with plain-language cards (good for, speed, quality, memory, context in pages, languages, license); fits / tight / won't fit for this box; install with progress; set default; remove; Add model (Ollama / Hugging Face / upload); memory bar |
 | API | Base URL; **Connect an app** (preset or Other → named key); copy buttons; examples (curl, Python, JS); optional headers; feedback API |
 | Training data | §9.4 |
-| Assistants, Forms | Admin pages to build them and choose which groups get them (§13.2) |
+| Assistants | Admin page to build them and choose which groups get them (§13.2) |
 | Settings | Users (admin / user roles); **Groups** (§13.2); **Access** (§7.2: support access, tunnel, SSH password + connection details, sessions log); Share health info; trace recording + retention per app; model policy; Wi-Fi; box info (name, version, hardware) |
 | What's new | Release notes after updates |
 
@@ -439,7 +438,7 @@ Chat is **[Open WebUI](https://github.com/open-webui/open-webui)**, run as its o
 
 **Later:** dictation/voice through `boxd` (`/v1/audio/*`, recorded as traces; today Open WebUI transcribes locally itself), a reranker through `boxd`, trimming unused packages from the bundle (e.g. Playwright, which the default web loader doesn't need).
 
-### 13.2 Assistants, groups and forms (milestone 8)
+### 13.2 Assistants and groups (milestone 8)
 
 The client's admin builds ready-made AI helpers for their employees **in the control panel** (never in Open WebUI) and decides who gets which. Employees log in and see only what their groups give them.
 
@@ -447,27 +446,24 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 - Name (plain ASCII, no commas, at most 64 characters: it travels in an HTTP header to Chat), optional description, members. A user can be in several groups. Accounts themselves are still made in Settings → Users.
 - Built-in **Power users**: the full Chat experience of §13.1 (Workspace models, knowledge, prompts, tools, skills, code interpreter, sharing…) and the plain default model `assistant`. It can't be renamed or deleted; its members can be changed. When a box is updated to milestone 8, **every existing user is put in it**, so nothing changes for anyone. A new admin joins it by default (also when promoted); a new user joins no group.
 - Everyone else gets the **locked-down Chat**: only the assistants shared with their groups, no Workspace, no code interpreter. Their own chat history, files in a chat, web search, voice, notes and memories stay on.
-- Control-panel **admins can always use every assistant and form**, so they can try what they build.
+- Control-panel **admins can always use every assistant**, so they can try what they build.
 - Reserved names: "Everyone" (Chat's placeholder, below) and "Admins".
 
 **Assistants** (admin page **Assistants**)
 - Fields: **name** (shown in Chat), **id** (lowercase letters, digits and dashes, e.g. `front-desk`; it becomes the model name; fixed after creation; can't be an alias or an installed model's name), **base model** (`assistant`, which follows the default chat model, or any installed chat model), **instructions** (system prompt, up to 20,000 characters), optional **welcome text** and up to **4 starter questions** (shown on a new chat), **groups**, **on/off**, optional **model settings**: temperature (0–2), Top P and the longest answer (tokens); blank = the model's default.
 - **Each assistant is its own model served by `boxd`**, like an alias. `boxd` adds the instructions to every request (as the first system message; merged into a system message the request already starts with), puts in its model settings (they replace what the request sends: the admin decides, not the app or the person in Chat) and sends it to the base model. So the instructions live only in `boxd`: Open WebUI never stores them, and every chat with an assistant is recorded as traces labelled with it (agent label `assistant:<id>`, so Training data shows *Open WebUI → model → assistant:front-desk*). Traces store the request as the model saw it, instructions included.
 - **Access is checked twice.** Open WebUI only lists a model for people it was shared with (sync, below). And `boxd` refuses a Chat request itself: Open WebUI forwards the person's email (`X-OpenWebUI-User-Email`), and `boxd` answers 403 unless that control-panel user is an admin or in one of the assistant's groups (or, for the plain chat aliases, in Power users). A Chat request without that header is refused for assistants and chat aliases. Other apps (API keys) may call assistants by name: an app key already has the whole API.
-- Off, or deleted: not served (404), gone from Chat and from My assistants. The Models page refuses to remove a model an assistant or form uses.
+- Off, or deleted: not served (404), gone from Chat and from My assistants. The Models page refuses to remove a model an assistant uses.
 - Assistants answer chat completions only (`/v1/completions` and `/v1/embeddings` → 400).
 
-**Forms** (admin page **Forms**)
-- Fields: name, id, short description, base model, instructions (system prompt), model settings (as for assistants), **fields** (up to 20: short text, long text, dropdown with options; each with a label, a key, required yes/no, help text), a **prompt template** with `{{key}}` placeholders (every placeholder must be a field; checked when saving), groups, on/off.
-- Employees open `http://<box>/forms/<id>`: our own page in the control panel, behind the `boxd` login. They fill it in and press **Run**; `boxd` checks access, fills the template (values inserted as typed), sends instructions + filled prompt to the base model and shows the answer with a copy button. The call is recorded as a trace of the built-in app **Forms** (agent label `form:<id>`). There is no form history in milestone 8: copy the answer.
-- Later: file-upload fields (with document extraction), streamed answers, a history of runs.
+**Forms were removed** (2026-12-09). Milestone 8 also had *forms*: fill-in pages (fields + a prompt template) that sent one request to a model. They were dropped as complexity the product doesn't need: assistants in Chat cover the same work. An update removes them from a box (database migration 0007); traces of past form runs stay in Training data under the built-in app "Forms".
 
-**Usage** (on the Assistants and Forms admin pages)
-- Per assistant and form, the last 30 days: answers (assistants) or runs (forms), errors, **how many different people** used it, a bar per day, and when it was last used. Totals only: no names, so it's a picture of what's useful, not a way to watch people (the Training data page already shows who asked what, when recording is on).
-- Counted by `boxd` for every call, whether or not the app records traces; Chat's background tasks (titles, tags) and refused calls don't count. Calls from apps (API keys) count as answers but not as people. Kept 400 days; deleting an assistant or form deletes its numbers.
+**Usage** (on the Assistants admin page)
+- Per assistant, the last 30 days: answers, errors, **how many different people** used it, a bar per day, and when it was last used. Totals only: no names, so it's a picture of what's useful, not a way to watch people (the Training data page already shows who asked what, when recording is on).
+- Counted by `boxd` for every call, whether or not the app records traces; Chat's background tasks (titles, tags) and refused calls don't count. Calls from apps (API keys) count as answers but not as people. Kept 400 days; deleting an assistant deletes its numbers.
 
 **My assistants** (the control panel's home page, for everyone)
-- One card per assistant and form the person may use (admins see all, marked "admin preview" where they aren't in a group for it). An assistant card opens Chat in a new tab with that assistant selected (`http://<box>:3000/?models=<id>`; Open WebUI 0.14 reads `models`, falling back to `model`). A form card opens its page. Power users and admins also get the plain **Open Chat** card. Someone with nothing yet sees "Ask your admin to give you assistants."
+- One card per assistant the person may use (admins see all, marked "admin preview" where they aren't in a group for it). An assistant card opens Chat in a new tab with that assistant selected (`http://<box>:3000/?models=<id>`; Open WebUI 0.14 reads `models`, falling back to `model`). Power users and admins also get the plain **Open Chat** card. Someone with nothing yet sees "Ask your admin to give you assistants."
 
 **Keeping Chat in line with the control panel** (Open WebUI sync)
 - The control panel is the **source of truth**. `boxd` keeps Open WebUI's groups, group members, group permissions, default models and model sharing equal to it, through a **hidden service admin** account in Open WebUI: `boxd` signs in over Open WebUI's private unix socket with the trusted headers and role `admin` (`box-service@box.invalid`). No person ever becomes an Open WebUI admin: the chat gate always sends role `user`, and control-panel accounts can't use the `.invalid` domain.
@@ -480,10 +476,10 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 
 **Decisions and their open questions** (defaults chosen 2026-12-09; see §18 Q9–Q11)
 - **Lockdown is a security boundary**, not just tidiness: that's why `boxd` checks access itself. Not covered: a determined user can still ask an assistant to repeat its instructions, so instructions must not hold secrets; locked-down users still see other users' and groups' names in Chat's sharing dialogs.
-- **Only the client's admin builds assistants and forms.** Templates pushed by the operator from the Command Center come later.
+- **Only the client's admin builds assistants.** Templates pushed by the operator from the Command Center come later.
 - **Office network only.** Reaching assistants from home is out of scope (§7.7).
 
-**Later:** assistants with documents (knowledge/RAG: an Open WebUI knowledge collection shared the same way, or document search in `boxd`; the data model keeps a place for it, ARCHITECTURE §3.4, and it is untested), operator templates, form uploads and history. (Model settings and usage per assistant and form: added 2026-12-09.)
+**Later:** assistants with documents (knowledge/RAG: an Open WebUI knowledge collection shared the same way, or document search in `boxd`; the data model keeps a place for it, ARCHITECTURE §3.4, and it is untested), operator templates. (Model settings and usage per assistant: added 2026-12-09.)
 
 ---
 
@@ -515,7 +511,7 @@ One VPS, Docker Compose: FastAPI API + React static + Postgres + Caddy (TLS). Da
 - No inbound ports on client networks; SSH only on LAN + Tailscale; firewall default deny.
 - `boxd` (network-facing) runs unprivileged; `box-manager` (root) accepts only an allow-list of actions over a local socket.
 - Open WebUI listens on localhost only and trusts identity headers only from the chat gate, which strips client-supplied ones. It has no direct model access (Ollama connection off; models only via `boxd` with its own revocable key).
-- Employees get only the assistants and forms their groups allow: Open WebUI shares models per group, and `boxd` checks every Chat request and form run again itself (§13.2). Nobody is an Open WebUI admin; `boxd`'s hidden service admin is reachable only over the private socket.
+- Employees get only the assistants their groups allow: Open WebUI shares models per group, and `boxd` checks every Chat request again itself (§13.2). Nobody is an Open WebUI admin; `boxd`'s hidden service admin is reachable only over the private socket.
 - Claim codes single-use, expiring, rate-limited; unassigned (USB) machines need the assign code from their screen. Tailscale keys single-use. Login attempts (control panel and CC) limited per email+address, per address and per email. Wi-Fi password deleted from the CC after setup.
 - Device tokens hashed and revocable. App API keys hashed and revocable.
 - Signed release manifests (ed25519) + SHA-256 and size per file; signing key only in a CI secret, never on the CC. `get.sh` checks the signature of the installer's checksum file before running anything. No downgrades. A failed update rolls back, databases included.
@@ -547,7 +543,7 @@ Most of the system can be built and tested on one laptop (the operator's dev mac
 5. **Command Center + provisioning backend:** operators, clients, boxes, New box wizard, claim codes, enroll, config sync, heartbeats, Fleet.
 6. **`box-manager` install (Linux):** install chain, admin action socket, Tailscale, SSH accounts + support key, Wi-Fi, always-on settings, status screen, `boxctl`.
 7. **Updates:** signed bundles from CI (`boxd`, `box-manager`, `open-webui`), check-in, swap/health/rollback, releases + rollouts UI, What's new.
-8. **Assistants + employee lockdown** (§13.2): groups, assistants as `boxd` models with access checks, Open WebUI sync (hidden admin, strict defaults, groups header, Power users), My assistants, forms.
+8. **Assistants + employee lockdown** (§13.2): groups, assistants as `boxd` models with access checks, Open WebUI sync (hidden admin, strict defaults, groups header, Power users), My assistants, forms (removed 2026-12-09).
 9. **Catalog & lab; Ubuntu USB; NVIDIA, AMD, DGX Spark paths.**
 10. **macOS platform layer.**
 11. **HTTPS names.**
@@ -582,7 +578,7 @@ Most of the system can be built and tested on one laptop (the operator's dev mac
 7. Legal review of the Open WebUI license terms before the first sale.
 8. Web search provider for Chat: keep the keyless scraper, or an API provider (Brave Search API, Tavily) / a SearXNG instance, set per box by the operator.
 9. Assistants lockdown: a security boundary (default, so `boxd` checks access itself) or only a simpler screen for employees? (§13.2)
-10. Who builds assistants and forms: the client's admin only (default), or also operator templates pushed from the Command Center (later)?
+10. Who builds assistants: the client's admin only (default), or also operator templates pushed from the Command Center (later)?
 11. Employees reaching their assistants from outside the office: out of scope for now (default).
 12. ~~Open WebUI's own OS user~~ **Decided 2026-12-09:** not needed for now. Power users are the client's own admin (the person who manages the box for the office), so Chat tools running as `boxd`'s user is an accepted risk (§13.1).
 13. Operator SSH keys come from the CC (§12.3): pin their fingerprints at install time, or sign them with the release key? *Left as is for now (2026-12-09).*

@@ -83,8 +83,8 @@ function Users({ me, users, groups, reload }: { me: Me; users: User[]; groups: G
     <section>
       <h2>Users</h2>
       <p className="muted small-text">
-        <b>Admins</b> manage everything here and can use every assistant. <b>Users</b> see the assistants and
-        forms their <b>groups</b> give them. In Chat everyone is a regular user and sees only their own chats;
+        <b>Admins</b> manage everything here and can use every assistant. <b>Users</b> see the assistants
+        their <b>groups</b> give them. In Chat everyone is a regular user and sees only their own chats;
         only <b>Power users</b> get the full Chat (workspace, tools, the plain model).
       </p>
       {temp && <TempPassword {...temp} onClose={() => setTemp(null)} />}
@@ -253,8 +253,8 @@ function Groups({ users, groups, reload }: { users: User[]; groups: Group[]; rel
     <section>
       <h2>Groups</h2>
       <p className="muted small-text">
-        Put people in groups (e.g. Front desk, Billing), then choose on the Assistants and Forms pages which
-        groups get what. Someone can be in several groups. <b>Power users</b> is built in: its members get the
+        Put people in groups (e.g. Front desk, Billing), then choose on the Assistants page which groups
+        get which assistant. Someone can be in several groups. <b>Power users</b> is built in: its members get the
         full Chat. That includes Chat's <b>tools</b>, which run code on the box itself, so only put people in
         Power users whom you would also trust as admins.
       </p>

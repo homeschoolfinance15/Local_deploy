@@ -137,45 +137,14 @@ class AssistantGroup(Base):
     )
 
 
-class Form(Base):
-    """A fill-in workflow: fields + a prompt template, run on our own page (SPEC §13.2)."""
-
-    __tablename__ = "forms"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    slug: Mapped[str] = mapped_column(String(64), unique=True)
-    name: Mapped[str] = mapped_column(String(100))
-    description: Mapped[str] = mapped_column(String(500), default="")
-    base_model: Mapped[str] = mapped_column(String(200))
-    instructions: Mapped[str] = mapped_column(String(20_000), default="")
-    fields: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    template: Mapped[str] = mapped_column(String(20_000))
-    # temperature / top_p / max_tokens, only those set (assistants.items.ModelSettings)
-    model_settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    enabled: Mapped[bool] = mapped_column(default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-
-
-class FormGroup(Base):
-    __tablename__ = "form_groups"
-
-    form_id: Mapped[int] = mapped_column(
-        ForeignKey("forms.id", ondelete="CASCADE"), primary_key=True
-    )
-    group_id: Mapped[int] = mapped_column(
-        ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True
-    )
-
-
 class UsageDaily(Base):
-    """Calls per day, assistant or form, and person (0 = an app). SPEC §13.2 usage."""
+    """Calls per day, assistant and person (0 = an app). SPEC §13.2 usage."""
 
     __tablename__ = "usage_daily"
     __table_args__ = (Index("ix_usage_daily_kind_item", "kind", "item_id"),)
 
     day: Mapped[str] = mapped_column(String(10), primary_key=True)  # YYYY-MM-DD, local time
-    kind: Mapped[str] = mapped_column(String(16), primary_key=True)  # assistant | form
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)  # assistant
     item_id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(primary_key=True)
     calls: Mapped[int] = mapped_column(default=0)

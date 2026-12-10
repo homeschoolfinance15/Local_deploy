@@ -20,8 +20,8 @@ DISPLAY_PREFIX_LEN = len(KEY_PREFIX) + 6
 PRESETS = {"hermes", "openclaw", "other"}
 # The built-in app Open WebUI uses. boxd creates it and manages its key (chatgate).
 OPEN_WEBUI_PRESET = "open-webui"
-# The built-in app form runs are recorded under (SPEC §13.2). It never calls /v1: forms
-# run inside boxd, so its key is never handed out or accepted.
+# Forms (milestone 8, removed 2026-12-09) recorded their runs under this built-in app. Boxes
+# that had it keep it, so those traces stay labelled; its key is never accepted.
 FORMS_PRESET = "forms"
 BUILTIN_PRESETS = {OPEN_WEBUI_PRESET, FORMS_PRESET}
 
@@ -46,7 +46,7 @@ async def create_app(
 ) -> tuple[App, str]:
     """Create an app and return it with its plaintext key (shown once, never stored).
 
-    ``builtin`` allows the presets boxd itself manages (``open-webui``, ``forms``).
+    ``builtin`` allows the presets boxd itself manages (``open-webui``).
     """
     name = name.strip()
     if preset not in PRESETS and not (builtin and preset in BUILTIN_PRESETS):

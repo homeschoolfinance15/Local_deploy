@@ -13,7 +13,7 @@ export type WhatsNew = { release: string | null; notes: string; updated_at: stri
 export type Me = { id: number; email: string; role: Role; must_change_password: boolean };
 export type User = Me & { created_at: string; group_ids: number[] };
 
-// ── Assistants, groups, forms (SPEC §13.2) ──────────────────────────────────
+// ── Assistants and groups (SPEC §13.2) ──────────────────────────────────
 export type Group = {
   id: number;
   name: string;
@@ -22,10 +22,10 @@ export type Group = {
   member_ids: number[];
   created_at: string;
 };
-/** An assistant's or form's model settings; null = the model's default. */
+/** An assistant's model settings; null = the model's default. */
 export type ModelSettings = { temperature: number | null; top_p: number | null; max_tokens: number | null };
 export const NO_MODEL_SETTINGS: ModelSettings = { temperature: null, top_p: null, max_tokens: null };
-/** Last 30 days for one assistant or form; ``days`` = calls per day, today last. */
+/** Last 30 days for one assistant; ``days`` = calls per day, today last. */
 export type Usage = { calls: number; errors: number; people: number; last_used: string | null; days: number[] };
 export type UsageByItem = Record<string, Usage>;
 export type AssistantInput = {
@@ -40,35 +40,11 @@ export type AssistantInput = {
   model_settings: ModelSettings;
 };
 export type Assistant = AssistantInput & { id: number; created_at: string; updated_at: string };
-export type FieldType = "text" | "long_text" | "dropdown";
-export type FormField = {
-  key: string;
-  label: string;
-  type: FieldType;
-  required: boolean;
-  help: string;
-  options: string[];
-};
-export type FormInput = {
-  name: string;
-  slug: string;
-  description: string;
-  base_model: string;
-  instructions: string;
-  fields: FormField[];
-  template: string;
-  group_ids: number[];
-  enabled: boolean;
-  model_settings: ModelSettings;
-};
-export type FormRow = FormInput & { id: number; created_at: string; updated_at: string };
 export type BaseModels = { models: { name: string; label: string }[]; error: string | null };
 export type MyItems = {
   assistants: { slug: string; name: string; welcome: string; preview: boolean }[];
-  forms: { slug: string; name: string; description: string; preview: boolean }[];
   plain_chat: boolean;
 };
-export type FormPage = { slug: string; name: string; description: string; fields: FormField[] };
 
 export type AppRow = {
   id: number;
@@ -415,20 +391,12 @@ export const api = {
 
   assistants: () => get<Assistant[]>("/api/ui/assistants"),
   baseModels: () => get<BaseModels>("/api/ui/assistants/base-models"),
-  usage: (kind: "assistant" | "form") => get<UsageByItem>(`/api/ui/usage/${kind}`),
+  usage: () => get<UsageByItem>("/api/ui/usage/assistant"),
   addAssistant: (a: AssistantInput) => post<Assistant>("/api/ui/assistants", a),
   updateAssistant: (id: number, a: AssistantInput) => put<Assistant>(`/api/ui/assistants/${id}`, a),
   deleteAssistant: (id: number) => del<{ deleted: string }>(`/api/ui/assistants/${id}`),
 
-  forms: () => get<FormRow[]>("/api/ui/forms"),
-  addForm: (f: FormInput) => post<FormRow>("/api/ui/forms", f),
-  updateForm: (id: number, f: FormInput) => put<FormRow>(`/api/ui/forms/${id}`, f),
-  deleteForm: (id: number) => del<{ deleted: string }>(`/api/ui/forms/${id}`),
-
   my: () => get<MyItems>("/api/ui/my"),
-  formPage: (slug: string) => get<FormPage>(`/api/ui/forms/run/${encodeURIComponent(slug)}`),
-  runForm: (slug: string, values: Record<string, string>) =>
-    post<{ call_id: string; answer: string }>(`/api/ui/forms/run/${encodeURIComponent(slug)}`, { values }),
   resetPassword: (id: number) =>
     post<{ user: User; temp_password: string }>(`/api/ui/users/${id}/reset-password`),
   deleteUser: (id: number) => del<{ deleted: string }>(`/api/ui/users/${id}`),

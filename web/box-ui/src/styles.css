@@ -755,21 +755,6 @@ legend {
   padding: 0 0.3rem;
   font-weight: 600;
 }
-.field-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 0.6rem;
-  align-items: center;
-  padding-bottom: 0.6rem;
-  border-bottom: 1px solid var(--line);
-}
-.field-row > input:first-child {
-  flex: 1 1 12rem;
-}
-.field-row textarea,
-.field-row input.help {
-  flex: 1 1 100%;
-}
 .usage {
   display: inline-flex;
   align-items: center;
@@ -789,16 +774,4 @@ legend {
 }
 .settings-row label {
   flex: 1 1 9rem;
-}
-.answer {
-  margin-top: 1rem;
-}
-.answer pre.msg-text {
-  white-space: pre-wrap;
-}
-.answer .card-head {
-  align-items: center;
-}
-.answer .card-head h2 {
-  margin: 0;
 }

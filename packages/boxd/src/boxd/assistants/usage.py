@@ -1,4 +1,4 @@
-"""Usage per assistant and form (SPEC §13.2): how often each is used, by how many people.
+"""Usage per assistant (SPEC §13.2): how often each is used, by how many people.
 
 Counted in memory as calls happen (whether or not the app records traces) and written to
 box.db's ``usage_daily`` once a minute and at shutdown. A crash loses at most a minute of
@@ -20,7 +20,7 @@ from boxd.db.tables import UsageDaily
 
 log = logging.getLogger(__name__)
 
-Kind = Literal["assistant", "form"]
+Kind = Literal["assistant"]  # the table keeps a kind column for other items later
 APP = 0  # user_id for calls from apps (API keys): calls, but not people
 FLUSH_EVERY_S = 60
 KEEP_DAYS = 400

@@ -4,7 +4,6 @@ import { About } from "./pages/About";
 import { ApiPage } from "./pages/Api";
 import { Assistants } from "./pages/Assistants";
 import { ChangePassword } from "./pages/ChangePassword";
-import { FormRun, Forms } from "./pages/Forms";
 import { Home } from "./pages/Home";
 import { Login } from "./pages/Login";
 import { Models } from "./pages/Models";
@@ -17,7 +16,6 @@ type Page = { path: string; label: string; adminOnly?: boolean; flag?: keyof Fla
 const PAGES: Page[] = [
   { path: "/", label: "My assistants" },
   { path: "/assistants", label: "Assistants", adminOnly: true },
-  { path: "/forms", label: "Forms", adminOnly: true },
   { path: "/models", label: "Models", adminOnly: true },
   { path: "/api", label: "API" },
   { path: "/training", label: "Training data", adminOnly: true, flag: "training_data" },
@@ -90,17 +88,13 @@ export function App() {
   // Feature flags from the provider's Command Center hide pages (SPEC §13).
   const visible = PAGES.filter((p) => (isAdmin || !p.adminOnly) && (!p.flag || info.flags[p.flag] !== false));
   const page = visible.find((p) => p.path === path);
-  // A form's own page (/forms/<id>), for everyone it's shared with.
-  const formSlug = path.startsWith("/forms/") ? decodeURIComponent(path.slice("/forms/".length)) : null;
 
   let content;
   if (path === "/password") content = <ChangePassword info={info} me={me} onDone={setMe} />;
   else if (path === "/whats-new" && isAdmin) content = <WhatsNew onSeen={seen} />;
-  else if (formSlug) content = <FormRun slug={formSlug} />;
   else if (!page) content = <NotFound />;
   else if (path === "/") content = <Home info={info} me={me} />;
   else if (path === "/assistants") content = <Assistants info={info} />;
-  else if (path === "/forms") content = <Forms />;
   else if (path === "/models") content = <Models />;
   else if (path === "/api") content = <ApiPage isAdmin={isAdmin} />;
   else if (path === "/settings") content = <Settings me={me} />;

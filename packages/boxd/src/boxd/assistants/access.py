@@ -1,4 +1,4 @@
-"""Who may use what (SPEC §13.2). One rule, used by the gateway, My assistants and forms:
+"""Who may use what (SPEC §13.2). One rule, used by the gateway and My assistants:
 control-panel admins may use everything; others need a group the item is shared with.
 The plain chat models (aliases, installed models) need Power users."""
 

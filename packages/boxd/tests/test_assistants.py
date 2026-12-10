@@ -1,4 +1,4 @@
-"""Milestone 8 (SPEC §13.2): groups, assistants as boxd models with access checks, forms,
+"""Milestone 8 (SPEC §13.2): groups, assistants as boxd models with access checks,
 My assistants."""
 
 import sqlite3
@@ -10,11 +10,10 @@ from sqlalchemy import select
 
 from boxd.assistants import usage
 from boxd.assistants.assistants import with_instructions
-from boxd.assistants.forms import FieldIn, FormIn, render
 from boxd.assistants.items import ModelSettings, apply_settings, clean_settings
 from boxd.chatgate.openwebui import check_socket_path, read_env
 from boxd.db import alembic_config, migrate
-from boxd.db.tables import App, Form, UsageDaily
+from boxd.db.tables import UsageDaily
 from boxd.traces.recorder import unpack
 from boxd.traces.tables import Call, TraceSession
 
@@ -100,7 +99,30 @@ def test_migration_0005_adds_empty_model_settings(tmp_path):
     migrate(db)
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT model_settings FROM assistants").fetchall() == [("{}",)]
-        assert conn.execute("SELECT model_settings FROM forms").fetchall() == []
+
+
+def test_migration_0007_drops_forms_but_keeps_their_traces_app(tmp_path):
+    db = tmp_path / "box.db"
+    command.upgrade(alembic_config(db), "0006")
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO forms (id, slug, name, base_model, instructions, description, fields,"
+            " template, enabled, created_at, updated_at) VALUES (1, 'f', 'F', 'assistant', '',"
+            " '', '[]', 'x', 1, '2026-01-01', '2026-01-01')"
+        )
+        conn.execute("INSERT INTO form_groups VALUES (1, 1)")
+        conn.execute(
+            "INSERT INTO apps (name, preset, key_prefix, key_hash, recording, retention_days,"
+            " disabled, created_at) VALUES ('Forms', 'forms', 'x', 'x', 1, 30, 0, '2026-01-01')"
+        )
+        for kind in ("form", "assistant"):
+            conn.execute(f"INSERT INTO usage_daily VALUES ('2026-01-01', '{kind}', 1, 0, 2, 0)")
+    migrate(db)
+    with sqlite3.connect(db) as conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert not tables & {"forms", "form_groups"}
+        assert conn.execute("SELECT kind FROM usage_daily").fetchall() == [("assistant",)]
+        assert conn.execute("SELECT name FROM apps").fetchall() == [("Forms",)]
 
 
 # ── groups ────────────────────────────────────────────────────────────────────
@@ -352,135 +374,18 @@ async def test_chat_access_is_checked_by_boxd(box, admin, setup):
 # ── My assistants ────────────────────────────────────────────────────────────
 async def test_my_assistants(box, admin, setup):
     staff, ivy = setup["staff"], setup["ivy"]
-    r = await admin.post(
-        "/api/ui/forms",
-        json={"name": "Letter", "slug": "letter", "template": "Write to {{who}}.",
-              "fields": [{"key": "who", "label": "To"}], "group_ids": []},
-    )  # fmt: skip
-    assert r.status_code == 201, r.text
-
     mine = (await staff.get("/api/ui/my")).json()
     assert [a["slug"] for a in mine["assistants"]] == ["front-desk"]
     assert mine["assistants"][0]["preview"] is False
-    assert mine["forms"] == [] and mine["plain_chat"] is False
+    assert mine["plain_chat"] is False
 
-    assert (await ivy.get("/api/ui/my")).json() == {
-        "assistants": [], "forms": [], "plain_chat": False,
-    }  # fmt: skip
+    assert (await ivy.get("/api/ui/my")).json() == {"assistants": [], "plain_chat": False}
 
     mine = (await admin.get("/api/ui/my")).json()
     assert [(a["slug"], a["preview"]) for a in mine["assistants"]] == [("front-desk", True)]
-    assert [(f["slug"], f["preview"]) for f in mine["forms"]] == [("letter", True)]
     assert mine["plain_chat"] is True
 
     assert (await staff.get("/api/ui/assistants")).status_code == 403
-
-
-# ── forms ─────────────────────────────────────────────────────────────────────
-LETTER = {
-    "name": "Patient letter",
-    "slug": "patient-letter",
-    "description": "Drafts a letter to a patient.",
-    "base_model": "assistant",
-    "instructions": "Write warm, short letters.",
-    "fields": [
-        {"key": "patient", "label": "Patient name"},
-        {"key": "topic", "label": "Topic", "type": "dropdown", "options": ["Recall", "Bill"]},
-        {"key": "notes", "label": "Notes", "type": "long_text", "required": False},
-    ],
-    "template": "Letter to {{patient}} about {{ topic }}. Notes: {{notes}}",
-}
-
-
-def test_render_inserts_values_once():
-    form = Form(
-        template="Hi {{a}}, {{b}}",
-        fields=[
-            {"key": "a", "label": "A", "type": "text", "required": True, "options": []},
-            {"key": "b", "label": "B", "type": "text", "required": False, "options": []},
-        ],
-    )
-    assert render(form, {"a": "{{b}}", "b": "x"}) == "Hi {{b}}, x", "values aren't expanded"
-    with pytest.raises(ValueError, match="Fill in 'A'"):
-        render(form, {"a": " "})
-
-
-async def test_form_validation(box, admin):
-    for change, why in [
-        ({"template": "Hi {{nobody}}"}, "placeholder isn't a field"),
-        ({"fields": []}, "no fields"),
-        ({"fields": [{"key": "Bad Key", "label": "x"}]}, "bad key"),
-        ({"fields": [{"key": "a", "label": "x"}, {"key": "a", "label": "y"}]}, "duplicate key"),
-        ({"fields": [{"key": "a", "label": "x", "type": "dropdown"}]}, "dropdown w/o options"),
-        ({"slug": "Bad"}, "bad id"),
-    ]:
-        r = await admin.post("/api/ui/forms", json={**LETTER, **change})
-        assert r.status_code == 400, why
-    FormIn(**LETTER)  # the model itself accepts it
-    assert FieldIn(key="a", label="b").type == "text"
-
-
-async def test_form_run(box, admin, setup):
-    r = await admin.post("/api/ui/forms", json={**LETTER, "group_ids": [setup["group"]["id"]]})
-    assert r.status_code == 201, r.text
-    staff, ivy = setup["staff"], setup["ivy"]
-
-    page = (await staff.get("/api/ui/forms/run/patient-letter")).json()
-    assert page["name"] == "Patient letter" and len(page["fields"]) == 3
-    assert "template" not in page and "instructions" not in page
-    # Not shared with ivy: it doesn't exist for her.
-    assert (await ivy.get("/api/ui/forms/run/patient-letter")).status_code == 404
-    r = await ivy.post("/api/ui/forms/run/patient-letter", json={"values": {}})
-    assert r.status_code == 404
-
-    values = {"patient": "Ana", "topic": "Recall"}
-    assert (await staff.post("/api/ui/forms/run/patient-letter",
-                             json={"values": {"patient": "Ana"}})).status_code == 400  # fmt: skip
-    r = await staff.post("/api/ui/forms/run/patient-letter",
-                         json={"values": {**values, "topic": "Other"}})  # fmt: skip
-    assert r.status_code == 400, "not a dropdown option"
-
-    r = await staff.post("/api/ui/forms/run/patient-letter", json={"values": values})
-    assert r.status_code == 200, r.text
-    assert r.json()["answer"] == "echo: Letter to Ana about Recall. Notes: "
-    path, sent = box.engine.requests[-1]
-    assert path == "/v1/chat/completions" and sent["model"] == "qwen2.5:0.5b"
-    assert sent["messages"][0] == {"role": "system", "content": "Write warm, short letters."}
-    assert "temperature" not in sent
-
-    form = (await admin.get("/api/ui/forms")).json()[0]
-    r = await admin.put(f"/api/ui/forms/{form['id']}",
-                        json={**LETTER, "group_ids": [setup["group"]["id"]],
-                              "model_settings": {"temperature": 0.7, "top_p": 0.5}})  # fmt: skip
-    assert r.status_code == 200, r.text
-    assert (await staff.post("/api/ui/forms/run/patient-letter",
-                             json={"values": values})).status_code == 200  # fmt: skip
-    sent = box.engine.requests[-1][1]
-    assert (sent["temperature"], sent["top_p"]) == (0.7, 0.5)
-    r = await admin.put(f"/api/ui/forms/{form['id']}",
-                        json={**LETTER, "model_settings": {"temperature": -1}})  # fmt: skip
-    assert r.status_code == 400
-
-    # Recorded under the built-in Forms app, labelled with the form and the person.
-    await box.app.state.recorder.flush()
-    async with box.db.session() as s:
-        forms_app = await s.scalar(select(App).where(App.preset == "forms"))
-    async with box.app.state.traces.session() as s:
-        t = await s.scalar(select(TraceSession).where(TraceSession.app_id == forms_app.id))
-    assert (t.agent_label, t.end_user) == ("form:patient-letter", "staff@box.test")
-
-    # Switched off: gone.
-    form = (await admin.get("/api/ui/forms")).json()[0]
-    await admin.put(f"/api/ui/forms/{form['id']}", json={**LETTER, "enabled": False})
-    assert (await staff.get("/api/ui/forms/run/patient-letter")).status_code == 404
-
-    r = await admin.put(
-        f"/api/ui/forms/{form['id']}", json={**LETTER, "group_ids": [setup["group"]["id"]]}
-    )
-    assert r.json()["enabled"] is True
-    box.engine.installed.discard("qwen2.5:0.5b")  # the engine refuses the call
-    r = await staff.post("/api/ui/forms/run/patient-letter", json={"values": values})
-    assert r.status_code == 503
 
 
 # ── pieces ────────────────────────────────────────────────────────────────────
@@ -501,7 +406,7 @@ def test_socket_path_limit(tmp_path):
         check_socket_path(tmp_path / ("x" * 120) / "open-webui.sock")
 
 
-# ── usage (totals per assistant and form) ────────────────────────────────────
+# ── usage (totals per assistant) ───────────────────────────────────────────
 async def test_usage_is_counted(box, admin, setup):
     a = setup["assistant"]
     for _ in range(2):
@@ -528,18 +433,6 @@ async def test_usage_is_counted(box, admin, setup):
     assert (await admin.get("/api/ui/usage/assistant")).json() == {}
 
 
-async def test_form_usage_is_counted(box, admin, setup):
-    r = await admin.post("/api/ui/forms", json={**LETTER, "group_ids": [setup["group"]["id"]]})
-    form = r.json()
-    values = {"patient": "Ana", "topic": "Recall"}
-    for _ in range(3):
-        r = await setup["staff"].post("/api/ui/forms/run/patient-letter", json={"values": values})
-        assert r.status_code == 200
-    await setup["staff"].post("/api/ui/forms/run/patient-letter", json={"values": {}})  # 400
-    u = (await admin.get("/api/ui/usage/form")).json()[str(form["id"])]
-    assert (u["calls"], u["errors"], u["people"]) == (3, 0, 1)
-
-
 async def test_usage_summary_window_and_pruning(box):
     db = box.app.state.db
     today = date.today()
@@ -548,7 +441,7 @@ async def test_usage_summary_window_and_pruning(box):
             day = (today - timedelta(days=days_ago)).isoformat()
             s.add(UsageDaily(day=day, kind="assistant", item_id=9, user_id=user, calls=calls,
                              errors=0))  # fmt: skip
-        s.add(UsageDaily(day=today.isoformat(), kind="form", item_id=9, user_id=1, calls=1,
+        s.add(UsageDaily(day=today.isoformat(), kind="other", item_id=9, user_id=1, calls=1,
                          errors=1))  # fmt: skip
         await s.commit()
         u = (await usage.summary(s, "assistant", today))[9]
@@ -572,11 +465,11 @@ async def test_usage_counts_survive_a_failed_write(box):
             raise RuntimeError("database is locked")
 
     counter = usage.UsageCounter(Broken())
-    counter.record("form", 1, 5, ok=False)
+    counter.record("assistant", 1, 5, ok=False)
     with pytest.raises(RuntimeError):
         await counter.flush()
     counter.db = box.app.state.db
     await counter.flush()
     async with box.app.state.db.session() as s:
         row = await s.scalar(select(UsageDaily))
-    assert (row.kind, row.item_id, row.user_id, row.calls, row.errors) == ("form", 1, 5, 1, 1)
+    assert (row.kind, row.item_id, row.user_id, row.calls, row.errors) == ("assistant", 1, 5, 1, 1)

@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from boxd.assistants import items
-from boxd.db.tables import Alias, Assistant, AssistantGroup, Form, utcnow
+from boxd.db.tables import Alias, Assistant, AssistantGroup, utcnow
 from boxd.engines.base import Engine, EngineError, normalize_model_name
 from boxd.models.aliases import resolve_model
 
@@ -111,13 +111,12 @@ async def get_enabled(session: AsyncSession, slug: str) -> Assistant | None:
 
 
 async def models_in_use(session: AsyncSession) -> dict[str, list[str]]:
-    """{normalized engine model: [names of the assistants and forms built on it]}, for base
+    """{normalized engine model: [names of the assistants built on it]}, for base
     models that name an installed model directly (aliases follow the default)."""
     out: dict[str, list[str]] = {}
-    for table in (Assistant, Form):
-        for name, base in await session.execute(select(table.name, table.base_model)):
-            if await session.get(Alias, base) is None:
-                out.setdefault(normalize_model_name(base), []).append(name)
+    for name, base in await session.execute(select(Assistant.name, Assistant.base_model)):
+        if await session.get(Alias, base) is None:
+            out.setdefault(normalize_model_name(base), []).append(name)
     return out
 
 

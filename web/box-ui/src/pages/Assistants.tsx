@@ -25,7 +25,7 @@ export function slugify(name: string): string {
     .replace(/-+$/, "");
 }
 
-/** Checkboxes: which groups may use an assistant or form. */
+/** Checkboxes: which groups may use an assistant. */
 export function GroupChecks({
   groups,
   value,
@@ -166,7 +166,7 @@ export function Assistants({ info }: { info: BoxInfo }) {
   const load = useCallback(
     () =>
       run(async () => {
-        const [a, g, u] = await Promise.all([api.assistants(), api.groups(), api.usage("assistant")]);
+        const [a, g, u] = await Promise.all([api.assistants(), api.groups(), api.usage()]);
         setList(a);
         setGroups(g);
         setUsage(u);

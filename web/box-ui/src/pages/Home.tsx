@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, chatUrl, type BoxInfo, type Health, type Me, type MyItems } from "../api";
 import { ErrorNote, Link, errorText } from "../ui";
 
-/** Home for everyone: the assistants and forms their groups give them (SPEC §13.2). */
+/** Home for everyone: the assistants their groups give them (SPEC §13.2). */
 export function Home({ info, me }: { info: BoxInfo; me: Me }) {
   const [items, setItems] = useState<MyItems | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -16,8 +16,7 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
   }, [isAdmin]);
 
   const assistants = chat ? (items?.assistants ?? []) : [];
-  const forms = items?.forms ?? [];
-  const nothing = items && !assistants.length && !forms.length && !(chat && items.plain_chat);
+  const nothing = items && !assistants.length && !(chat && items.plain_chat);
 
   return (
     <>
@@ -29,8 +28,7 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
           {isAdmin && (
             <>
               {" "}
-              (You're the admin: make some on the <Link to="/assistants">Assistants</Link> and{" "}
-              <Link to="/forms">Forms</Link> pages.)
+              (You're the admin: make some on the <Link to="/assistants">Assistants</Link> page.)
             </>
           )}
         </p>
@@ -64,24 +62,6 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
             </a>
           )}
         </section>
-      )}
-
-      {forms.length > 0 && (
-        <>
-          <h2>Forms</h2>
-          <section className="grid cards">
-            {forms.map((f) => (
-              <Link key={f.slug} to={`/forms/${f.slug}`} className="card assistant-card">
-                <h3>
-                  {f.name}
-                  {f.preview && <span className="badge plain">admin preview</span>}
-                </h3>
-                <p className="muted">{f.description || "Fill in the form and get a result."}</p>
-                <span className="go">Open form →</span>
-              </Link>
-            ))}
-          </section>
-        </>
       )}
 
       {isAdmin && (

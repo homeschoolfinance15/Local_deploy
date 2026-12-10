@@ -1,4 +1,4 @@
-"""What assistants and forms share: ids, base models and the groups that may use them."""
+"""Assistant building blocks: names, ids, base models, model settings and groups."""
 
 import math
 import re
@@ -45,7 +45,7 @@ def clean_instructions(text: str) -> str:
 
 
 class ModelSettings(BaseModel):
-    """An assistant's or form's model settings (SPEC §13.2). None = the model's default.
+    """An assistant's model settings (SPEC §13.2). None = the model's default.
     They replace whatever a request sends for the same setting."""
 
     temperature: float | None = None
@@ -119,7 +119,7 @@ async def check_groups(session: AsyncSession, group_ids: list[int]) -> set[int]:
 async def set_item_groups(
     session: AsyncSession, link: Any, item_column: str, item_id: int, group_ids: set[int]
 ) -> None:
-    """Replace the rows of a link table (assistant_groups / form_groups) for one item."""
+    """Replace the rows of a link table (assistant_groups) for one item."""
     col = getattr(link, item_column)
     await session.execute(delete(link).where(col == item_id))
     session.add_all(link(**{item_column: item_id, "group_id": gid}) for gid in group_ids)

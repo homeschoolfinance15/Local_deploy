@@ -10,7 +10,6 @@ import httpx
 from fastapi import FastAPI
 
 from boxd import __version__, gateway
-from boxd.assistants.forms import ensure_forms_app
 from boxd.assistants.usage import UsageCounter
 from boxd.chatgate.openwebui import SocketPathTooLong, ensure_open_webui
 from boxd.chatgate.owui_sync import OpenWebUISync
@@ -102,8 +101,6 @@ def create_app(
             log.error("%s", e)
         except Exception:  # the control panel and API still work without Chat
             log.exception("could not prepare Open WebUI's configuration")
-        async with app.state.db.session() as session:
-            await ensure_forms_app(session)
         app.state.engine = engine or make_engine(settings)
         app.state.catalog = seed_catalog()
         app.state.hardware = hardware or await asyncio.to_thread(detect_hardware, settings.data_dir)
