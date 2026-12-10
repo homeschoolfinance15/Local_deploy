@@ -458,9 +458,6 @@ progress {
   margin-top: 0.4rem;
 }
 
-/* training data */
-main:has(.training) {
-
 .filters {
   display: flex;
   flex-wrap: wrap;
