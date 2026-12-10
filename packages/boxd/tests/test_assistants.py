@@ -2,17 +2,19 @@
 My assistants."""
 
 import sqlite3
+from datetime import date, timedelta
 
 import pytest
 from alembic import command
 from sqlalchemy import select
 
+from boxd.assistants import usage
 from boxd.assistants.assistants import with_instructions
 from boxd.assistants.forms import FieldIn, FormIn, render
 from boxd.assistants.items import ModelSettings, apply_settings, clean_settings
 from boxd.chatgate.openwebui import check_socket_path, read_env
 from boxd.db import alembic_config, migrate
-from boxd.db.tables import App, Form
+from boxd.db.tables import App, Form, UsageDaily
 from boxd.traces.recorder import unpack
 from boxd.traces.tables import Call, TraceSession
 
@@ -497,3 +499,84 @@ def test_socket_path_limit(tmp_path):
     check_socket_path(tmp_path / "s.sock")
     with pytest.raises(ValueError, match="at most 107"):
         check_socket_path(tmp_path / ("x" * 120) / "open-webui.sock")
+
+
+# ── usage (totals per assistant and form) ────────────────────────────────────
+async def test_usage_is_counted(box, admin, setup):
+    a = setup["assistant"]
+    for _ in range(2):
+        assert (await chat(box, "front-desk", "staff@box.test")).status_code == 200
+    assert (await chat(box, "front-desk", "admin@box.test")).status_code == 200
+    assert (await chat(box, "front-desk", key=box.key)).status_code == 200  # an app
+    title = [{"role": "user", "content": "### Task:\nGenerate a concise title"}]
+    await chat(box, "front-desk", "staff@box.test", messages=title)  # not counted
+    await chat(box, "front-desk", "ivy@box.test")  # refused: not counted
+    await chat(box, "assistant", "staff@box.test")  # not an assistant: not counted
+    box.engine.installed.discard("qwen2.5:0.5b")
+    assert (await chat(box, "front-desk", "staff@box.test")).status_code != 200
+
+    r = await admin.get("/api/ui/usage/assistant")
+    assert r.status_code == 200, r.text
+    u = r.json()[str(a["id"])]
+    assert (u["calls"], u["errors"], u["people"]) == (5, 1, 2), "the app isn't a person"
+    assert u["days"][-1] == 5 and sum(u["days"]) == 5 and len(u["days"]) == 30
+    assert u["last_used"] == date.today().isoformat()
+    assert (await setup["staff"].get("/api/ui/usage/assistant")).status_code == 403
+
+    # Deleting the assistant deletes its counts.
+    await admin.delete(f"/api/ui/assistants/{a['id']}")
+    assert (await admin.get("/api/ui/usage/assistant")).json() == {}
+
+
+async def test_form_usage_is_counted(box, admin, setup):
+    r = await admin.post("/api/ui/forms", json={**LETTER, "group_ids": [setup["group"]["id"]]})
+    form = r.json()
+    values = {"patient": "Ana", "topic": "Recall"}
+    for _ in range(3):
+        r = await setup["staff"].post("/api/ui/forms/run/patient-letter", json={"values": values})
+        assert r.status_code == 200
+    await setup["staff"].post("/api/ui/forms/run/patient-letter", json={"values": {}})  # 400
+    u = (await admin.get("/api/ui/usage/form")).json()[str(form["id"])]
+    assert (u["calls"], u["errors"], u["people"]) == (3, 0, 1)
+
+
+async def test_usage_summary_window_and_pruning(box):
+    db = box.app.state.db
+    today = date.today()
+    async with db.session() as s:
+        for days_ago, user, calls in ((0, 1, 2), (29, 2, 1), (30, 3, 7), (500, 4, 9)):
+            day = (today - timedelta(days=days_ago)).isoformat()
+            s.add(UsageDaily(day=day, kind="assistant", item_id=9, user_id=user, calls=calls,
+                             errors=0))  # fmt: skip
+        s.add(UsageDaily(day=today.isoformat(), kind="form", item_id=9, user_id=1, calls=1,
+                         errors=1))  # fmt: skip
+        await s.commit()
+        u = (await usage.summary(s, "assistant", today))[9]
+    assert (u["calls"], u["people"]) == (3, 2), "day 30 and older are outside the window"
+    assert u["days"][0] == 1 and u["days"][-1] == 2
+    assert u["last_used"] == today.isoformat()
+
+    counter = usage.UsageCounter(db)
+    counter.record("assistant", 9, None, ok=True)
+    await counter.flush()  # also removes days older than KEEP_DAYS
+    async with db.session() as s:
+        days = sorted(await s.scalars(select(UsageDaily.day).where(UsageDaily.item_id == 9)))
+        u = (await usage.summary(s, "assistant", today))[9]
+    assert (today - timedelta(days=500)).isoformat() not in days
+    assert (u["calls"], u["people"]) == (4, 2)
+
+
+async def test_usage_counts_survive_a_failed_write(box):
+    class Broken:
+        def session(self):
+            raise RuntimeError("database is locked")
+
+    counter = usage.UsageCounter(Broken())
+    counter.record("form", 1, 5, ok=False)
+    with pytest.raises(RuntimeError):
+        await counter.flush()
+    counter.db = box.app.state.db
+    await counter.flush()
+    async with box.app.state.db.session() as s:
+        row = await s.scalar(select(UsageDaily))
+    assert (row.kind, row.item_id, row.user_id, row.calls, row.errors) == ("form", 1, 5, 1, 1)

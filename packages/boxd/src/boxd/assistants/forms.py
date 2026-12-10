@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from boxd.assistants import items
+from boxd.assistants.usage import UsageCounter
 from boxd.auth.api_keys import FORMS_PRESET, create_app
 from boxd.db.tables import App, Form, FormGroup, User, utcnow
 from boxd.engines.base import Engine, EngineError
@@ -187,6 +188,7 @@ async def run(
     values: dict[str, Any],
     recorder: Recorder,
     stats: GatewayStats,
+    usage: UsageCounter,
 ) -> tuple[str, str]:
     """Fill in, ask the model, record the call (if the Forms app records).
     Returns (call id, answer text). Raises ValueError (bad input) or EngineError."""
@@ -209,6 +211,7 @@ async def run(
         error = e
     latency = int((time.monotonic() - t0) * 1000)
     stats.record(latency, ok=error is None)
+    usage.record("form", form.id, user.id, ok=error is None)
     if app.recording:
         recorder.record(
             CallRecord(

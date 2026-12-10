@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from boxd.assistants import access, forms
+from boxd.assistants import access, forms, usage
 from boxd.assistants.assistants import (
     AssistantIn,
     assistant_group_ids,
@@ -92,6 +92,7 @@ async def delete_assistant(
 ) -> dict:
     a = await _assistant(session, assistant_id)
     await session.delete(a)
+    await _forget_usage(request, session, "assistant", a.id)
     await session.commit()
     resync_chat(request)
     return {"deleted": a.slug}
@@ -175,11 +176,34 @@ async def update_form(
 
 
 @admin.delete("/forms/{form_id}")
-async def delete_form(form_id: int, session: AsyncSession = Depends(db_session)) -> dict:
+async def delete_form(
+    form_id: int, request: Request, session: AsyncSession = Depends(db_session)
+) -> dict:
     f = await _form_by_id(session, form_id)
     await session.delete(f)
+    await _forget_usage(request, session, "form", f.id)
     await session.commit()
     return {"deleted": f.slug}
+
+
+# ── admin: usage ──────────────────────────────────────────────────────────────
+async def _forget_usage(
+    request: Request, session: AsyncSession, kind: usage.Kind, item_id: int
+) -> None:
+    """A deleted item's counts go with it (written first, so none arrive later; SQLite may
+    give a new item the same id)."""
+    await request.app.state.usage.flush()
+    await usage.forget(session, kind, item_id)
+
+
+@admin.get("/usage/{kind}")
+async def get_usage(
+    kind: usage.Kind, request: Request, session: AsyncSession = Depends(db_session)
+) -> dict[int, dict]:
+    """Totals per assistant or form over the last 30 days (SPEC §13.2): calls, errors,
+    people, last used and calls per day. No names."""
+    await request.app.state.usage.flush()
+    return await usage.summary(session, kind)
 
 
 # ── everyone: My assistants, running a form ──────────────────────────────────
@@ -255,8 +279,9 @@ async def run_form(
     state = request.app.state
     try:
         call_id, answer = await forms.run(
-            session, state.engine, f, user, body.values, state.recorder, state.gateway_stats
-        )
+            session, state.engine, f, user, body.values, state.recorder, state.gateway_stats,
+            state.usage,
+        )  # fmt: skip
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     except EngineError as e:

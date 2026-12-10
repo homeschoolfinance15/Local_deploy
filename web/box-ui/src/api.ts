@@ -25,6 +25,9 @@ export type Group = {
 /** An assistant's or form's model settings; null = the model's default. */
 export type ModelSettings = { temperature: number | null; top_p: number | null; max_tokens: number | null };
 export const NO_MODEL_SETTINGS: ModelSettings = { temperature: null, top_p: null, max_tokens: null };
+/** Last 30 days for one assistant or form; ``days`` = calls per day, today last. */
+export type Usage = { calls: number; errors: number; people: number; last_used: string | null; days: number[] };
+export type UsageByItem = Record<string, Usage>;
 export type AssistantInput = {
   name: string;
   slug: string;
@@ -412,6 +415,7 @@ export const api = {
 
   assistants: () => get<Assistant[]>("/api/ui/assistants"),
   baseModels: () => get<BaseModels>("/api/ui/assistants/base-models"),
+  usage: (kind: "assistant" | "form") => get<UsageByItem>(`/api/ui/usage/${kind}`),
   addAssistant: (a: AssistantInput) => post<Assistant>("/api/ui/assistants", a),
   updateAssistant: (id: number, a: AssistantInput) => put<Assistant>(`/api/ui/assistants/${id}`, a),
   deleteAssistant: (id: number) => del<{ deleted: string }>(`/api/ui/assistants/${id}`),

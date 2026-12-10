@@ -9,6 +9,8 @@ import {
   type BoxInfo,
   type Group,
   type ModelSettings,
+  type Usage,
+  type UsageByItem,
 } from "../api";
 import { ErrorNote, Link, useAction } from "../ui";
 
@@ -81,6 +83,28 @@ export function BaseModelSelect({
   );
 }
 
+/** Totals for the last 30 days, with a bar per day (no names: SPEC §13.2). */
+export function UsageCell({ usage, noun }: { usage: Usage | undefined; noun: [string, string] }) {
+  if (!usage || !usage.calls) {
+    if (!usage?.last_used) return <span className="muted">Not used yet</span>;
+    const [y, m, d] = usage.last_used.split("-").map(Number); // the box's local date
+    return <span className="muted">Not used lately (last {new Date(y, m - 1, d).toLocaleDateString()})</span>;
+  }
+  const max = Math.max(...usage.days, 1);
+  const plural = (n: number, [one, many]: [string, string]) => `${n} ${n === 1 ? one : many}`;
+  return (
+    <span className="usage">
+      <svg className="spark" viewBox={`0 0 ${usage.days.length * 3} 20`} aria-hidden="true" preserveAspectRatio="none">
+        {usage.days.map((n, i) => (n ? <rect key={i} x={i * 3} y={20 - (n / max) * 20} width={2} height={(n / max) * 20} /> : null))}
+      </svg>
+      <span>
+        {plural(usage.calls, noun)} · {plural(usage.people, ["person", "people"])}
+        {usage.errors > 0 && <span className="bad"> · {plural(usage.errors, ["error", "errors"])}</span>}
+      </span>
+    </span>
+  );
+}
+
 /** Temperature, Top P and answer length; blank = the model's default (SPEC §13.2). */
 export function ModelSettingsFields({
   value,
@@ -133,6 +157,7 @@ const EMPTY: AssistantInput = {
 
 export function Assistants({ info }: { info: BoxInfo }) {
   const [list, setList] = useState<Assistant[]>([]);
+  const [usage, setUsage] = useState<UsageByItem>({});
   const [groups, setGroups] = useState<Group[]>([]);
   const [models, setModels] = useState<BaseModels | null>(null);
   const [editing, setEditing] = useState<{ id: number | null; data: AssistantInput } | null>(null);
@@ -141,9 +166,10 @@ export function Assistants({ info }: { info: BoxInfo }) {
   const load = useCallback(
     () =>
       run(async () => {
-        const [a, g] = await Promise.all([api.assistants(), api.groups()]);
+        const [a, g, u] = await Promise.all([api.assistants(), api.groups(), api.usage("assistant")]);
         setList(a);
         setGroups(g);
+        setUsage(u);
       }),
     [],
   );
@@ -195,6 +221,7 @@ export function Assistants({ info }: { info: BoxInfo }) {
               <th>Assistant</th>
               <th>Model</th>
               <th>Who can use it</th>
+              <th>Last 30 days</th>
               <th />
             </tr>
           </thead>
@@ -207,6 +234,9 @@ export function Assistants({ info }: { info: BoxInfo }) {
                 </td>
                 <td>{a.base_model}</td>
                 <td>{groupNames(groups, a.group_ids)}</td>
+                <td>
+                  <UsageCell usage={usage[a.id]} noun={["answer", "answers"]} />
+                </td>
                 <td className="right">
                   {a.enabled && info.flags.chat !== false && (
                     <a className="button small" href={chatUrl(info, a.slug)} target="_blank" rel="noreferrer">

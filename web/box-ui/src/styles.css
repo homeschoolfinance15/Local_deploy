@@ -770,6 +770,18 @@ legend {
 .field-row input.help {
   flex: 1 1 100%;
 }
+.usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+.spark {
+  width: 4.5rem;
+  height: 1.1rem;
+  fill: var(--accent);
+  flex: none;
+}
 .settings-row {
   display: flex;
   flex-wrap: wrap;

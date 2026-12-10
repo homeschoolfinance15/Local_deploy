@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, NO_MODEL_SETTINGS, type BaseModels, type FieldType, type FormField, type FormInput, type FormRow, type Group } from "../api";
+import { api, NO_MODEL_SETTINGS, type BaseModels, type FieldType, type FormField, type FormInput, type FormRow, type Group, type UsageByItem } from "../api";
 import { CopyButton, ErrorNote, Link, errorText, useAction } from "../ui";
-import { BaseModelSelect, GroupChecks, ModelSettingsFields, groupNames, slugify } from "./Assistants";
+import { BaseModelSelect, GroupChecks, ModelSettingsFields, UsageCell, groupNames, slugify } from "./Assistants";
 
 const FIELD_TYPES: { value: FieldType; label: string }[] = [
   { value: "text", label: "Short text" },
@@ -32,6 +32,7 @@ const EMPTY: FormInput = {
 /** Admin page: build forms (SPEC §13.2). */
 export function Forms() {
   const [list, setList] = useState<FormRow[]>([]);
+  const [usage, setUsage] = useState<UsageByItem>({});
   const [groups, setGroups] = useState<Group[]>([]);
   const [models, setModels] = useState<BaseModels | null>(null);
   const [editing, setEditing] = useState<{ id: number | null; data: FormInput } | null>(null);
@@ -40,7 +41,8 @@ export function Forms() {
   const load = useCallback(
     () =>
       run(async () => {
-        const [f, g] = await Promise.all([api.forms(), api.groups()]);
+        const [f, g, u] = await Promise.all([api.forms(), api.groups(), api.usage("form")]);
+        setUsage(u);
         setList(f);
         setGroups(g);
       }),
@@ -92,6 +94,7 @@ export function Forms() {
               <th>Form</th>
               <th>Model</th>
               <th>Who can use it</th>
+              <th>Last 30 days</th>
               <th />
             </tr>
           </thead>
@@ -104,6 +107,9 @@ export function Forms() {
                 </td>
                 <td>{f.base_model}</td>
                 <td>{groupNames(groups, f.group_ids)}</td>
+                <td>
+                  <UsageCell usage={usage[f.id]} noun={["run", "runs"]} />
+                </td>
                 <td className="right">
                   {f.enabled && (
                     <Link to={`/forms/${f.slug}`} className="button small">

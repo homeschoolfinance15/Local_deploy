@@ -45,12 +45,14 @@ class AccessDenied(Exception):
     pass
 
 
-async def check_chat_access(session: AsyncSession, email: str | None, target: Target) -> None:
+async def check_chat_access(
+    session: AsyncSession, email: str | None, target: Target
+) -> User | None:
     """For Chat (the built-in Open WebUI app), whose requests name the person in
     ``X-OpenWebUI-User-Email``. Embedding aliases are exempt: document search sends no
-    person. Raises AccessDenied."""
+    person. Returns the person (None when exempt). Raises AccessDenied."""
     if target.kind == "alias" and target.category != "chat":
-        return
+        return None
     if not email:
         raise AccessDenied("Chat requests must name the person (X-OpenWebUI-User-Email).")
     user = await get_user_by_email(session, email)
@@ -63,3 +65,4 @@ async def check_chat_access(session: AsyncSession, email: str | None, target: Ta
         allowed = v.may_use_plain_chat()
     if not allowed:
         raise AccessDenied("You don't have access to this model. Ask your admin.")
+    return user

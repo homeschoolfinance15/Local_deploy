@@ -7,7 +7,7 @@ Every change here needs a matching Alembic migration in ``db/migrations/versions
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -166,3 +166,17 @@ class FormGroup(Base):
     group_id: Mapped[int] = mapped_column(
         ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True
     )
+
+
+class UsageDaily(Base):
+    """Calls per day, assistant or form, and person (0 = an app). SPEC §13.2 usage."""
+
+    __tablename__ = "usage_daily"
+    __table_args__ = (Index("ix_usage_daily_kind_item", "kind", "item_id"),)
+
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)  # YYYY-MM-DD, local time
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)  # assistant | form
+    item_id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(primary_key=True)
+    calls: Mapped[int] = mapped_column(default=0)
+    errors: Mapped[int] = mapped_column(default=0)

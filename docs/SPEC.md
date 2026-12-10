@@ -1,6 +1,6 @@
 # Remote Deploy — Product & Technical Spec (v1)
 
-Status: milestones 1-8 built; milestone 8 follow-ups in progress (§13.2: model settings done), then 9 (catalog & lab, Ubuntu USB, AMD GPUs). Last updated: 2026-12-09 (model settings per assistant and form, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
+Status: milestones 1-8 built; milestone 8 follow-ups in progress (§13.2: model settings and usage done), then 9 (catalog & lab, Ubuntu USB, AMD GPUs). Last updated: 2026-12-09 (model settings and usage per assistant and form, §13.2; milestone 7 updates: §11, §12.3, §15; decisions on §18 Q2, Q3, Q12, Q13).
 Internals (modules, schemas, algorithms): see [ARCHITECTURE.md](ARCHITECTURE.md).
 Placeholders: `<domain>` = the operator's company domain (e.g. `yourco.com`).
 
@@ -462,6 +462,10 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 - Employees open `http://<box>/forms/<id>`: our own page in the control panel, behind the `boxd` login. They fill it in and press **Run**; `boxd` checks access, fills the template (values inserted as typed), sends instructions + filled prompt to the base model and shows the answer with a copy button. The call is recorded as a trace of the built-in app **Forms** (agent label `form:<id>`). There is no form history in milestone 8: copy the answer.
 - Later: file-upload fields (with document extraction), streamed answers, a history of runs.
 
+**Usage** (on the Assistants and Forms admin pages)
+- Per assistant and form, the last 30 days: answers (assistants) or runs (forms), errors, **how many different people** used it, a bar per day, and when it was last used. Totals only: no names, so it's a picture of what's useful, not a way to watch people (the Training data page already shows who asked what, when recording is on).
+- Counted by `boxd` for every call, whether or not the app records traces; Chat's background tasks (titles, tags) and refused calls don't count. Calls from apps (API keys) count as answers but not as people. Kept 400 days; deleting an assistant or form deletes its numbers.
+
 **My assistants** (the control panel's home page, for everyone)
 - One card per assistant and form the person may use (admins see all, marked "admin preview" where they aren't in a group for it). An assistant card opens Chat in a new tab with that assistant selected (`http://<box>:3000/?models=<id>`; Open WebUI 0.14 reads `models`, falling back to `model`). A form card opens its page. Power users and admins also get the plain **Open Chat** card. Someone with nothing yet sees "Ask your admin to give you assistants."
 
@@ -479,7 +483,7 @@ The client's admin builds ready-made AI helpers for their employees **in the con
 - **Only the client's admin builds assistants and forms.** Templates pushed by the operator from the Command Center come later.
 - **Office network only.** Reaching assistants from home is out of scope (§7.7).
 
-**Later:** assistants with documents (knowledge/RAG: an Open WebUI knowledge collection shared the same way, or document search in `boxd`; the data model keeps a place for it, ARCHITECTURE §3.4, and it is untested), operator templates, form uploads and history, usage stats per assistant. (Model settings per assistant and form: added 2026-12-09.)
+**Later:** assistants with documents (knowledge/RAG: an Open WebUI knowledge collection shared the same way, or document search in `boxd`; the data model keeps a place for it, ARCHITECTURE §3.4, and it is untested), operator templates, form uploads and history. (Model settings and usage per assistant and form: added 2026-12-09.)
 
 ---
 

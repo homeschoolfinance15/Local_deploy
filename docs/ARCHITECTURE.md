@@ -101,7 +101,7 @@ boxd/
                      owns the built-in "Open WebUI" app and writes data/open-webui/open-webui.env;
                      owui_sync.py keeps Open WebUI's groups/permissions/model sharing in line (§3.9)
   assistants/        groups (+ Power users), assistants (boxd models with instructions), forms,
-                     access checks (§3.9)
+                     access checks, usage counts (§3.9)
   sync/              command-center client: config pull, heartbeat (respects metrics toggle)
   system/            hardware profile + live metrics (psutil, nvidia-smi, rocm-smi, macOS ioreg/powermetrics)
   manager_client/      talks to box-manager socket (set_ssh_password, set_wifi, tunnel, support key, …)
@@ -182,6 +182,8 @@ assistant_groups(assistant_id → assistants CASCADE, group_id → groups CASCAD
 forms(id, slug UNIQUE, name, description, base_model, instructions, fields JSON, template,
       model_settings JSON, enabled, created_at, updated_at)
 -- model_settings: {temperature?, top_p?, max_tokens?}, only the ones set (migration 0005)
+usage_daily(day 'YYYY-MM-DD' local, kind assistant|form, item_id, user_id (0 = an app),
+            calls, errors)  PK (day, kind, item_id, user_id)   -- migration 0006; 400 days kept
 form_groups(form_id → forms CASCADE, group_id → groups CASCADE)
 ```
 Documents for assistants (later) get their own table, `assistant_knowledge(assistant_id, collection)`,
@@ -233,6 +235,7 @@ forms share), `boxd/chatgate/owui_sync.py`, `ui/groups_routes.py`, `ui/assistant
 - **Access check** (`access.py`, one function used by the gateway, My assistants and forms): a user may use an item if they're an admin or share a group with it; the plain chat aliases need Power users. The gateway applies it only to the built-in `open-webui` app, where `X-OpenWebUI-User-Email` names the person (Open WebUI sets it server-side; the app key is boxd's own). Missing header, unknown user or no access → 403 `model_access_denied`. Embedding aliases are exempt (document search sends no user). Other apps aren't checked: their key is the access.
 - **`/v1/models`**: `open-webui` → chat aliases + enabled assistants; others → as before + enabled assistants.
 - **Forms** run in-process: `forms.render()` fills the template, `forms.run()` applies the form's `model_settings` and calls `engine.request("/v1/chat/completions")` without streaming and records a `CallRecord` under the built-in app **Forms** (preset `forms`; its key is discarded at creation and `authenticate()` refuses the preset). Employee API: `GET/POST /api/ui/forms/run/<slug>` (404 for forms the person can't use, so ids don't leak); `GET /api/ui/my` lists what the person may use (`preview` = only because they're an admin).
+- **Usage** (`usage.py`, `UsageCounter` in the lifespan): the gateway (assistants; not background tasks, not refused calls; the person is the one `check_chat_access` found, else 0 = an app) and `forms.run` call `record(kind, item_id, user_id, ok)`, which only bumps an in-memory counter; a task upserts it into `usage_daily` every 60 s and at shutdown (on failure the counts are kept for the next try) and deletes days older than 400. `GET /api/ui/usage/{assistant|form}` (admins) flushes first and returns per item the last 30 days: calls, errors, distinct people (user ids ≠ 0), last used, calls per day. Deleting an item flushes, then deletes its rows (SQLite can reuse the id).
 - **Chat gate** adds `X-Box-User-Groups: Everyone,<group names>[,Admins]` (names are ASCII without commas, enforced on save).
 - **Open WebUI sync** (`OpenWebUISync`, started in the lifespan): one task; `request()` sets a flag + event (called after every relevant commit, and when a model install creates a category's first alias), the loop also wakes every 10 min. A run: sign in as `box-service@box.invalid` over the unix socket (`POST /api/v1/auths/signin`, trusted email/name headers, role `admin`, empty email/password) → read state (`GET /api/v1/groups/`, `GET /api/v1/users/all`, `GET /api/v1/models/base`, `POST /api/v1/groups/id/{id}/users`) → compare with the desired state built from box.db (`desired_state()`, pure) → apply only differences: `groups/create`, `groups/id/{id}/update` (description, permissions, `data.config.default_models`), `users/add`, `users/remove`, `groups/id/{id}/delete`, `models/model/access/update` (creates the entry if missing), `models/model/update` (name, `meta.description` = welcome text, `meta.suggestion_prompts` = starters), `models/model/delete` for our entries (no `base_model_id`, no longer wanted; people's own Workspace models always have one and are left alone). Failure → retry after 5 s, doubling to 5 min; "can't connect" is logged once. Tests drive `reconcile()` against an in-memory fake of these endpoints.
 - **Startup check:** AF_UNIX paths are limited to 107 bytes; a longer `open-webui.sock` path makes Open WebUI fail to start, so `ensure_open_webui` refuses to write the env file and logs which `data_dir` is too long.

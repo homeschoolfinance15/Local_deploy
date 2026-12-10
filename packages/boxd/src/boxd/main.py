@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from boxd import __version__, gateway
 from boxd.assistants.forms import ensure_forms_app
+from boxd.assistants.usage import UsageCounter
 from boxd.chatgate.openwebui import SocketPathTooLong, ensure_open_webui
 from boxd.chatgate.owui_sync import OpenWebUISync
 from boxd.db import TRACES_MIGRATIONS_DIR, Database, migrate
@@ -92,6 +93,8 @@ def create_app(
         app.state.traces = Database(settings.traces_db_path)
         app.state.recorder = Recorder(app.state.traces, app.state.db)
         app.state.recorder.start()
+        app.state.usage = UsageCounter(app.state.db)
+        app.state.usage.start()
         try:
             async with app.state.db.session() as session:
                 await ensure_open_webui(settings, session)
@@ -130,6 +133,7 @@ def create_app(
             await app.state.sync.aclose()
             await app.state.owui_sync.aclose()
             await app.state.jobs.aclose()
+            await app.state.usage.aclose()  # writes the last counts
             await app.state.recorder.aclose()  # writes what's queued, then stops its tasks
             await app.state.engine.aclose()
             await app.state.traces.dispose()
