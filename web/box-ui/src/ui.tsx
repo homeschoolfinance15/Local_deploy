@@ -1,5 +1,5 @@
 // Small shared pieces: routing, formatting, buttons.
-import { Component, useEffect, useState, type ReactNode } from "react";
+import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 
 // ── routing (history API; boxd serves index.html for unknown paths) ─────────
 const listeners = new Set<() => void>();
@@ -66,6 +66,9 @@ async function copyText(text: string): Promise<boolean> {
     // Plain http on a LAN name has no clipboard API: fall back to a selection copy.
     const t = document.createElement("textarea");
     t.value = text;
+    t.setAttribute("readonly", ""); // no on-screen keyboard on phones
+    t.style.position = "fixed"; // off-screen, so the page doesn't jump
+    t.style.top = "-1000px";
     document.body.appendChild(t);
     try {
       t.select();
@@ -80,6 +83,8 @@ async function copyText(text: string): Promise<boolean> {
 
 export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   return (
     <button
       type="button"
@@ -87,7 +92,8 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
       onClick={async () => {
         const ok = await copyText(text);
         setState(ok ? "copied" : "failed");
-        setTimeout(() => setState("idle"), ok ? 1500 : 5000);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setState("idle"), ok ? 1500 : 5000);
       }}
     >
       {state === "copied" ? "Copied" : state === "failed" ? "Copy failed — select and copy it manually" : label}

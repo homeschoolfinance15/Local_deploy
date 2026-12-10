@@ -7,7 +7,7 @@ export function Login({ onLogin }: { onLogin: (op: Operator) => void }) {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [needCode, setNeedCode] = useState(false);
-  const { busy, error, run } = useAction();
+  const { busy, error, setError, run } = useAction();
   const inFlight = useRef(false); // blocks a second submit before the button re-renders disabled
 
   async function submit(e: React.FormEvent) {
@@ -40,11 +40,24 @@ export function Login({ onLogin }: { onLogin: (op: Operator) => void }) {
           <>
             <label>
               Email
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus required />
+              <input
+                type="email"
+                autoComplete="username"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                autoFocus
+                required
+              />
             </label>
             <label>
               Password
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
             </label>
           </>
         ) : (
@@ -63,8 +76,13 @@ export function Login({ onLogin }: { onLogin: (op: Operator) => void }) {
         )}
         <ErrorNote error={error} />
         <button className="button primary" disabled={busy}>
-          {needCode ? "Verify" : "Log in"}
+          {busy ? "Checking…" : needCode ? "Verify" : "Log in"}
         </button>
+        {needCode && (
+          <button type="button" className="link small" onClick={() => (setNeedCode(false), setCode(""), setError(null))}>
+            ← Use another account
+          </button>
+        )}
       </form>
     </main>
   );
@@ -100,22 +118,42 @@ export function ChangePassword({
 
   const form = (
     <form className="stack narrow-block" onSubmit={submit}>
+      <input type="email" autoComplete="username" value={me.email} readOnly hidden />
       <label>
         {forced ? "Temporary password" : "Current password"}
-        <input type="password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+        <input
+          type="password"
+          autoComplete="current-password"
+          value={current}
+          onChange={(e) => setCurrent(e.target.value)}
+          required
+        />
       </label>
       <label>
         New password (at least 10 characters)
-        <input type="password" value={next} onChange={(e) => setNext(e.target.value)} minLength={10} required />
+        <input
+          type="password"
+          autoComplete="new-password"
+          value={next}
+          onChange={(e) => setNext(e.target.value)}
+          minLength={10}
+          required
+        />
       </label>
       <label>
         New password again
-        <input type="password" value={repeat} onChange={(e) => setRepeat(e.target.value)} required />
+        <input
+          type="password"
+          autoComplete="new-password"
+          value={repeat}
+          onChange={(e) => setRepeat(e.target.value)}
+          required
+        />
       </label>
       <ErrorNote error={error} />
       {saved && !forced && <p className="note ok">Password changed. Your other sessions were logged out.</p>}
       <button className="button primary" disabled={busy}>
-        Change password
+        {busy ? "Saving…" : "Change password"}
       </button>
     </form>
   );

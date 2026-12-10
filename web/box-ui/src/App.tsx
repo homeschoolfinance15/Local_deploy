@@ -65,7 +65,8 @@ export function App() {
       if (user.must_change_password) return; // ChangePassword shows next
       const next = new URL(window.location.href).searchParams.get("next");
       if (next === "chat" && info) window.location.href = chatUrl(info);
-      else navigate("/", true);
+      // A session that ran out shows the login on the page you were on: stay there.
+      else if (window.location.pathname === "/login" || next) navigate("/", true);
     },
     [info],
   );

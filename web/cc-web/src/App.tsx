@@ -71,6 +71,7 @@ export function App() {
   const section = NAV.slice()
     .reverse()
     .find((n) => (n.path === "/" ? path === "/" || path.startsWith("/boxes") : path.startsWith(n.path)));
+  document.title = section ? `${section.label} · Command Center` : "Command Center";
 
   return (
     <>

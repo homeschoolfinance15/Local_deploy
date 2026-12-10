@@ -96,7 +96,7 @@ export function Models() {
 
       {recentJobs.length > 0 && (
         <section>
-          <h2>Downloads</h2>
+          <h2>{recentJobs.some((j) => j.kind === "upload") ? "Downloads and uploads" : "Downloads"}</h2>
           {recentJobs.map((job) => (
             <JobRow key={job.id} job={job} onCancel={() => action.run(() => api.cancelJob(job.id)).then(refresh)} />
           ))}
@@ -230,7 +230,7 @@ function JobRow({ job, onCancel }: { job: Job; onCancel: () => void }) {
             : job.status === "done"
               ? `Installed${job.became_default ? ` and set as default (${job.became_default})` : ""}`
               : job.status === "failed"
-                ? `Failed: ${job.error}`
+                ? `Failed: ${job.error ?? "unknown error"}`
                 : "Cancelled"}
         </span>
         {job.status === "running" && (
@@ -247,7 +247,7 @@ function JobRow({ job, onCancel }: { job: Job; onCancel: () => void }) {
 }
 
 function InstalledList({ data, onChanged }: { data: ModelsOverview; onChanged: () => void }) {
-  const { error, run } = useAction();
+  const { busy, error, run } = useAction();
   return (
     <section>
       <h2>Installed</h2>
@@ -289,7 +289,7 @@ function InstalledList({ data, onChanged }: { data: ModelsOverview; onChanged: (
                   <button
                     type="button"
                     className="small danger"
-                    disabled={m.default_for.length > 0}
+                    disabled={busy || m.default_for.length > 0}
                     title={m.default_for.length ? "Choose another default first" : undefined}
                     onClick={async () => {
                       if (!confirm(`Remove ${m.name} from this box?`)) return;
@@ -500,7 +500,7 @@ function UploadModel({ onJob }: { onJob: (job: Job) => void }) {
           <div className="job-head">
             <b>{name}</b>
             <span className="muted">
-              Uploading · {Math.round((sent / file.size) * 100)}% of {bytes(file.size)}
+              Uploading · {file.size ? Math.round((sent / file.size) * 100) : 0}% of {bytes(file.size)}
             </span>
           </div>
           <progress value={sent} max={file.size} />

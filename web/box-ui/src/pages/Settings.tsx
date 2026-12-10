@@ -448,6 +448,10 @@ function Recording() {
                       {r.label}
                     </option>
                   ))}
+                  {/* Set another way (e.g. the CLI): show it rather than a wrong choice. */}
+                  {a.retention_days !== null && !RETENTION.some((r) => r.days === a.retention_days) && (
+                    <option value={a.retention_days}>{a.retention_days} days</option>
+                  )}
                 </select>
               </td>
             </tr>
@@ -460,7 +464,7 @@ function Recording() {
 
 function Policy() {
   const [policy, setPolicy] = useState<ModelPolicy | null>(null);
-  const { error, run } = useAction();
+  const { busy, error, run } = useAction();
   useEffect(() => {
     api.settings().then((s) => setPolicy(s.model_policy), () => undefined);
   }, []);
@@ -474,14 +478,24 @@ function Policy() {
     <section>
       <h2>Which models apps may use</h2>
       <label className="choice">
-        <input type="radio" checked={policy === "default_only"} onChange={() => choose("default_only")} />
+        <input
+          type="radio"
+          checked={policy === "default_only"}
+          disabled={busy}
+          onChange={() => choose("default_only")}
+        />
         <span>
           <b>Default models only</b> (recommended). Apps use <code>assistant</code> and{" "}
           <code>embed</code>. Other installed models wait to become the default.
         </span>
       </label>
       <label className="choice">
-        <input type="radio" checked={policy === "any_installed"} onChange={() => choose("any_installed")} />
+        <input
+          type="radio"
+          checked={policy === "any_installed"}
+          disabled={busy}
+          onChange={() => choose("any_installed")}
+        />
         <span>
           <b>Any installed model.</b> Apps may ask for any installed model by name. The first
           call to a model that isn't loaded is slower, and loading it can push other models

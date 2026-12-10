@@ -39,7 +39,7 @@ export function BoxDetail({ id }: { id: number }) {
   const installing = box && ["pending", "installing"].includes(box.status);
   usePoll(load, installing ? 4000 : 20000, [id, installing]);
 
-  if (!box) return <ErrorNote error={loadError} />;
+  if (!box) return loadError ? <ErrorNote error={loadError} /> : <p className="muted">Loading…</p>;
   const title = box.name ?? `Unassigned machine ${box.device_id.slice(0, 8)}`;
 
   return (
@@ -49,7 +49,7 @@ export function BoxDetail({ id }: { id: number }) {
           <h1>{title}</h1>
           <p className="muted">
             {box.client ? <Link to={`/clients/${box.client.id}`}>{box.client.name}</Link> : "No client yet"} ·{" "}
-            {MACHINE_LABELS[box.machine_type]} · {box.name ? `${box.name}.local` : box.hostname || "—"}
+            {MACHINE_LABELS[box.machine_type] ?? box.machine_type} · {box.name ? `${box.name}.local` : box.hostname || "—"}
           </p>
         </div>
         <StatePill box={box} />
@@ -156,7 +156,7 @@ export function BoxDetail({ id }: { id: number }) {
         <ul className="timeline">
           {events.map((e, i) => (
             <li key={i}>
-              <span className="muted small-text">{when(e.at)}</span> <b>{e.kind.replace("_", " ")}</b>{" "}
+              <span className="muted small-text">{when(e.at)}</span> <b>{e.kind.replaceAll("_", " ")}</b>{" "}
               {e.message}
               {e.operator && <span className="muted"> · {e.operator}</span>}
             </li>
@@ -426,8 +426,8 @@ function Health({ box }: { box: Box }) {
           <dd>{duration(s.uptime_s)}</dd>
           <dt>Tunnel / support access</dt>
           <dd>
-            {s.tunnel.replace("_", " ")} / {s.support_access}
-            {s.tunnel === "unknown" && <span className="muted"> (reported by box-manager, milestone 6)</span>}
+            {s.tunnel.replaceAll("_", " ")} / {s.support_access.replaceAll("_", " ")}
+            {s.tunnel === "unknown" && <span className="muted"> (box-manager isn't reporting it)</span>}
           </dd>
           <dt>Versions</dt>
           <dd>
@@ -498,9 +498,9 @@ function ConfigFacts({ box }: { box: Box }) {
       <dd>{s.admin_email}</dd>
       <dt>Models</dt>
       <dd>
-        {s.models.preload.join(", ")}
+        {s.models.preload.join(", ") || "none"}
         <div className="muted small-text">
-          defaults: {s.models.defaults.chat} (chat), {s.models.defaults.embed} (embeddings)
+          defaults: {s.models.defaults.chat ?? "none"} (chat), {s.models.defaults.embed ?? "none"} (embeddings)
         </div>
       </dd>
       <dt>Network</dt>
@@ -523,7 +523,11 @@ function ConfigFacts({ box }: { box: Box }) {
           .join(", ") || "defaults"}
       </dd>
       <dt>Secrets in the CC</dt>
-      <dd>{c.has_secrets ? "temp password / Wi-Fi password (deleted at Ready)" : "none"}</dd>
+      <dd>
+        {c.has_secrets
+          ? `${c.has_wifi_password ? "temporary password and Wi-Fi password" : "temporary password"} (deleted at Ready)`
+          : "none"}
+      </dd>
     </dl>
   );
 }

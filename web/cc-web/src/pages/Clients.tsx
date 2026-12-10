@@ -6,8 +6,9 @@ import { hardwareLine } from "./Fleet";
 export function Clients() {
   const [clients, setClients] = useState<Client[] | null>(null);
   const [name, setName] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const { busy, error, run } = useAction();
-  const load = () => api.clients().then(setClients, () => undefined);
+  const load = () => api.clients().then(setClients, (e: Error) => setLoadError(`Couldn't load the clients: ${e.message}`));
   useEffect(() => {
     load();
   }, []);
@@ -28,7 +29,8 @@ export function Clients() {
           Add client
         </button>
       </form>
-      <ErrorNote error={error} />
+      <ErrorNote error={error ?? loadError} />
+      {!clients && !loadError && <p className="muted">Loading…</p>}
       {clients && clients.length === 0 && <p className="muted">No clients yet.</p>}
       {clients && clients.length > 0 && (
         <table>
@@ -61,22 +63,26 @@ export function ClientDetail({ id }: { id: number }) {
   const [draft, setDraft] = useState<Client | null>(null);
   const [boxes, setBoxes] = useState<BoxRow[]>([]);
   const [flags, setFlags] = useState<Record<string, string>>({});
+  const [loadError, setLoadError] = useState<string | null>(null);
   const { busy, error, run } = useAction();
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    api.client(id).then((c) => (setClient(c), setDraft(c)), () => undefined);
+    api.client(id).then(
+      (c) => (setClient(c), setDraft(c)),
+      (e: Error) => setLoadError(`Couldn't load this client: ${e.message}`),
+    );
     api.boxes(id).then(setBoxes, () => undefined);
     api.wizardOptions().then((o) => setFlags(o.flags), () => undefined);
   }, [id]);
-  if (!client || !draft) return <ErrorNote error={error} />;
+  if (!client || !draft) return loadError ? <ErrorNote error={loadError} /> : <p className="muted">Loading…</p>;
   const edit = (patch: Partial<Client>) => (setDraft({ ...draft, ...patch }), setSaved(false));
 
   return (
     <>
       <div className="page-head">
         <h1>{client.name}</h1>
-        <Link to="/new" className="button primary">
+        <Link to={`/new?client=${client.id}`} className="button primary">
           New box
         </Link>
       </div>
@@ -91,14 +97,15 @@ export function ClientDetail({ id }: { id: number }) {
               {boxes.map((b) => (
                 <tr key={b.id}>
                   <td>
-                    <Link to={`/boxes/${b.id}`}>{b.name}</Link>
+                    <Link to={`/boxes/${b.id}`}>{b.name ?? b.device_id.slice(0, 8)}</Link>
                   </td>
                   <td>
                     <StatePill box={b} />
                   </td>
                   <td className="small-text">{hardwareLine(b)}</td>
                   <td className="small-text">
-                    support access {b.summary?.support_access ?? "unknown"} · seen {ago(b.last_seen_at)}
+                    support access {(b.summary?.support_access ?? "unknown").replaceAll("_", " ")} · seen{" "}
+                    {ago(b.last_seen_at)}
                   </td>
                 </tr>
               ))}
@@ -162,6 +169,7 @@ export function ClientDetail({ id }: { id: number }) {
             <button
               type="button"
               className="danger"
+              disabled={busy}
               onClick={async () => {
                 if (confirm(`Delete ${client.name}?`) && (await run(() => api.deleteClient(id)))) navigate("/clients");
               }}

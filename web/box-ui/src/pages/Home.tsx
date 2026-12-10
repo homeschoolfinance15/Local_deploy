@@ -6,13 +6,13 @@ import { ErrorNote, Link, errorText } from "../ui";
 export function Home({ info, me }: { info: BoxInfo; me: Me }) {
   const [items, setItems] = useState<MyItems | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [health, setHealth] = useState<Health | null>(null);
+  const [health, setHealth] = useState<Health | "unreachable" | null>(null);
   const isAdmin = me.role === "admin";
   const chat = info.flags.chat !== false;
 
   useEffect(() => {
     api.my().then(setItems, (e) => setError(errorText(e)));
-    if (isAdmin) api.health().then(setHealth, () => setHealth(null));
+    if (isAdmin) api.health().then(setHealth, () => setHealth("unreachable"));
   }, [isAdmin]);
 
   const assistants = chat ? (items?.assistants ?? []) : [];
@@ -22,7 +22,9 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
     <>
       <h1>My assistants</h1>
       <ErrorNote error={error} />
-      {nothing && (
+      {!items && !error && <p className="muted">Loading…</p>}
+      {nothing && !chat && <p className="note">Chat is turned off on this box, so there are no assistants to open.</p>}
+      {nothing && chat && (
         <p className="note">
           Nothing here yet. Ask your admin to give you assistants.
           {isAdmin && (
@@ -86,13 +88,15 @@ export function Home({ info, me }: { info: BoxInfo; me: Me }) {
               {info.dev && " (dev mode)"}
             </dd>
             <dt>AI engine</dt>
-            <dd className={health?.engine.ok ? "ok" : "bad"}>
-              {!health
-                ? "checking…"
-                : health.engine.ok
-                  ? `running (v${health.engine.version})`
-                  : `not running: ${health.engine.error}`}
-            </dd>
+            {!health ? (
+              <dd className="muted">checking…</dd>
+            ) : health === "unreachable" ? (
+              <dd className="bad">couldn't check (the box didn't answer)</dd>
+            ) : health.engine.ok ? (
+              <dd className="ok">running (v{health.engine.version})</dd>
+            ) : (
+              <dd className="bad">not running: {health.engine.error}</dd>
+            )}
           </dl>
         </>
       )}

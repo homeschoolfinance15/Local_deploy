@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   chatUrl,
@@ -20,6 +20,7 @@ export function slugify(name: string): string {
   return name
     .toLowerCase()
     .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "") // "Café" → "cafe", not "cafe-"
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 64)
@@ -123,18 +124,18 @@ export function DocumentChecks({
       )}
       {found && found.collections.length + gone.length > 0 && (
         <div className="checks">
-          {found.collections.map((c) => (
-            <label key={c.id} className="check" title={c.description || undefined}>
-              <input type="checkbox" checked={value.includes(c.id)} onChange={(e) => toggle(c.id, e.target.checked)} />
-              {c.name}{" "}
-              <span className="muted">
-                ({[c.files !== null && `${c.files} file${c.files === 1 ? "" : "s"}`, c.owner && `by ${c.owner}`]
-                  .filter(Boolean)
-                  .join(", ")}
-                )
-              </span>
-            </label>
-          ))}
+          {found.collections.map((c) => {
+            const about = [c.files !== null && `${c.files} file${c.files === 1 ? "" : "s"}`, c.owner && `by ${c.owner}`]
+              .filter(Boolean)
+              .join(", ");
+            return (
+              <label key={c.id} className="check" title={c.description || undefined}>
+                <input type="checkbox" checked={value.includes(c.id)} onChange={(e) => toggle(c.id, e.target.checked)} />
+                {c.name}
+                {about && <span className="muted"> ({about})</span>}
+              </label>
+            );
+          })}
           {gone.map((id) => (
             <label key={id} className="check">
               <input type="checkbox" checked onChange={() => toggle(id, false)} />
@@ -221,7 +222,7 @@ const EMPTY: AssistantInput = {
 };
 
 export function Assistants({ info }: { info: BoxInfo }) {
-  const [list, setList] = useState<Assistant[]>([]);
+  const [list, setList] = useState<Assistant[] | null>(null);
   const [usage, setUsage] = useState<UsageByItem>({});
   const [groups, setGroups] = useState<Group[]>([]);
   const [models, setModels] = useState<BaseModels | null>(null);
@@ -250,9 +251,16 @@ export function Assistants({ info }: { info: BoxInfo }) {
         Ready-made chatbots for your team. Each has its own instructions and is offered in Chat only to
         the groups you choose (admins can use all of them). People find theirs on their home page.
       </p>
-      <ErrorNote error={error} />
+      {!editing && <ErrorNote error={error} />}
       {!editing && (
-        <button type="button" className="button primary" onClick={() => setEditing({ id: null, data: EMPTY })}>
+        <button
+          type="button"
+          className="button primary"
+          onClick={() => {
+            setError(null);
+            setEditing({ id: null, data: EMPTY });
+          }}
+        >
           New assistant
         </button>
       )}
@@ -264,6 +272,7 @@ export function Assistants({ info }: { info: BoxInfo }) {
           groups={groups}
           models={models}
           busy={busy}
+          error={error}
           onCancel={() => {
             setEditing(null);
             setError(null);
@@ -279,7 +288,8 @@ export function Assistants({ info }: { info: BoxInfo }) {
           }}
         />
       )}
-      {list.length > 0 && (
+      {list === null && !error && <p className="muted">Loading…</p>}
+      {list && list.length > 0 && (
         <table>
           <thead>
             <tr>
@@ -313,7 +323,14 @@ export function Assistants({ info }: { info: BoxInfo }) {
                       Try in Chat
                     </a>
                   )}{" "}
-                  <button type="button" className="small" onClick={() => setEditing({ id: a.id, data: a })}>
+                  <button
+                    type="button"
+                    className="small"
+                    onClick={() => {
+                      setError(null);
+                      setEditing({ id: a.id, data: a });
+                    }}
+                  >
                     Edit
                   </button>{" "}
                   <button
@@ -333,7 +350,7 @@ export function Assistants({ info }: { info: BoxInfo }) {
           </tbody>
         </table>
       )}
-      {!list.length && !editing && (
+      {list?.length === 0 && !editing && (
         <p className="muted">
           No assistants yet. Make groups first in <Link to="/settings">Settings → Groups</Link>, then
           give each assistant to the groups that need it.
@@ -349,6 +366,7 @@ function AssistantEditor({
   groups,
   models,
   busy,
+  error,
   onSave,
   onCancel,
 }: {
@@ -357,6 +375,7 @@ function AssistantEditor({
   groups: Group[];
   models: BaseModels | null;
   busy: boolean;
+  error: string | null;
   onSave: (a: AssistantInput) => void;
   onCancel: () => void;
 }) {
@@ -364,9 +383,13 @@ function AssistantEditor({
   const [slugTouched, setSlugTouched] = useState(!isNew);
   const set = (change: Partial<AssistantInput>) => setA((prev) => ({ ...prev, ...change }));
   const starters = [...a.starters, "", "", "", ""].slice(0, 4);
+  // The editor opens above the list: bring it into view (Edit may be far down the page).
+  const ref = useRef<HTMLFormElement>(null);
+  useEffect(() => ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }), []);
 
   return (
     <form
+      ref={ref}
       className="card stack editor"
       onSubmit={(e) => {
         e.preventDefault();
@@ -450,9 +473,10 @@ function AssistantEditor({
         <input type="checkbox" checked={a.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
         On (off hides it from Chat and home pages)
       </label>
+      <ErrorNote error={error} />
       <div className="row">
         <button type="submit" className="button primary" disabled={busy}>
-          {isNew ? "Create assistant" : "Save"}
+          {busy ? "Saving…" : isNew ? "Create assistant" : "Save"}
         </button>
         <button type="button" onClick={onCancel}>
           Cancel

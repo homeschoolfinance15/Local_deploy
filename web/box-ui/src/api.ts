@@ -392,11 +392,14 @@ export const api = {
       `/api/ui/traces/sessions/${encodeURIComponent(id)}?offset=${offset}&limit=${limit}`,
     ),
   updateTraceSession: (id: string, change: { rating?: 1 | -1 | null; tags?: string[] }) =>
-    patch<TraceSession>(`/api/ui/traces/sessions/${id}`, change),
-  deleteTraceSession: (id: string) => del<void>(`/api/ui/traces/sessions/${id}`),
+    patch<TraceSession>(`/api/ui/traces/sessions/${encodeURIComponent(id)}`, change),
+  deleteTraceSession: (id: string) => del<void>(`/api/ui/traces/sessions/${encodeURIComponent(id)}`),
   correct: (callId: string, correction: { content: string; tool_calls?: ChatMessage["tool_calls"] }) =>
-    put<{ ok: boolean; correction: ChatMessage }>(`/api/ui/traces/calls/${callId}/correction`, correction),
-  removeCorrection: (callId: string) => del<void>(`/api/ui/traces/calls/${callId}/correction`),
+    put<{ ok: boolean; correction: ChatMessage }>(
+      `/api/ui/traces/calls/${encodeURIComponent(callId)}/correction`,
+      correction,
+    ),
+  removeCorrection: (callId: string) => del<void>(`/api/ui/traces/calls/${encodeURIComponent(callId)}/correction`),
   exportUrl: (f: TraceFilter, format: "finetune" | "raw") =>
     `/api/ui/traces/export${filterQuery(f, { format })}`,
 
@@ -410,7 +413,7 @@ export const api = {
   removeModel: (name: string) =>
     del<{ removed: string }>(`/api/ui/models/${name.split("/").map(encodeURIComponent).join("/")}`),
   jobs: () => get<Job[]>("/api/ui/jobs"),
-  cancelJob: (id: string) => del<Job>(`/api/ui/jobs/${id}`),
+  cancelJob: (id: string) => del<Job>(`/api/ui/jobs/${encodeURIComponent(id)}`),
 
   users: () => get<User[]>("/api/ui/users"),
   addUser: (email: string, role: Role, group_ids?: number[]) =>
